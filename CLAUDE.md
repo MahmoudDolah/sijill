@@ -23,7 +23,7 @@ Sijill is an open, model-agnostic memory layer for LLM agents: every turn goes i
 ## Stack
 
 - Go (current stable), standard library first: `net/http`, `log/slog`, `encoding/json`, `embed`, `context`.
-- SQLite driver: chosen in M0 by a spike test. It must support FTS5, JSON functions, an authorizer callback, and statement interrupt. Candidates: `github.com/mattn/go-sqlite3` (cgo) and `modernc.org/sqlite` (pure Go). Record the decision in `docs/decisions/0001-sqlite-driver.md`.
+- SQLite driver: `modernc.org/sqlite` (pure Go, no cgo), chosen in M0 by a spike test; see `docs/decisions/0001-sqlite-driver.md`. Build with `CGO_ENABLED=0`.
 - ULIDs: `github.com/oklog/ulid/v2` with a monotonic entropy source.
 - JSON Schema validation: a validator with draft 2020-12 support (for example `github.com/santhosh-tekuri/jsonschema`). In 2020-12, `format` is annotation-only by default: turn on format assertion, or parse timestamps explicitly (SPEC §7.2).
 - Later: MCP via the official Go SDK (`github.com/modelcontextprotocol/go-sdk`), OTel via `go.opentelemetry.io/otel`.

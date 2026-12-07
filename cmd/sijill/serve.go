@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MahmoudDolah/sijill/internal/config"
+	"github.com/MahmoudDolah/sijill/internal/projector"
 	"github.com/MahmoudDolah/sijill/internal/proxy"
 	"github.com/MahmoudDolah/sijill/internal/sqlguard"
 	"github.com/MahmoudDolah/sijill/internal/store"
@@ -133,6 +134,18 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, ready func(
 		ready(proxyLn.Addr().String(), adminLn.Addr().String())
 	}
 
+	// The projector keeps L0 and L1 current in the background (SPEC §9.6).
+	pctx, stopProjector := context.WithCancel(ctx)
+	projectorDone := make(chan struct{})
+	if st != nil && cfg.Projector.Enabled {
+		go func() {
+			defer close(projectorDone)
+			runProjector(pctx, projector.New(st, projector.Options{Logger: log}), projectorInterval, log)
+		}()
+	} else {
+		close(projectorDone)
+	}
+
 	var serveErr error
 	select {
 	case <-ctx.Done():
@@ -149,6 +162,8 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, ready func(
 	if err := px.Close(sctx); err != nil {
 		errs = append(errs, fmt.Errorf("draining the recording queue: %w", err))
 	}
+	stopProjector()
+	<-projectorDone // before the deferred closers close the store
 	if _, dropped, failed := px.Stats(); dropped+failed > 0 {
 		log.Warn("some recording was lost", "dropped_writes", dropped, "failed_writes", failed)
 	}

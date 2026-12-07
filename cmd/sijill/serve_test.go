@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"io"
 	"log/slog"
 	"net/http"
@@ -83,6 +84,22 @@ func TestServeRecordsAndDrains(t *testing.T) {
 	}
 	if got := get(t, a+"/sijill/v1/health"); !strings.Contains(got, `"store":true`) {
 		t.Errorf("health: %s", got)
+	}
+	// The background projector gives the new session a title within a run or two.
+	ro, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	var title sql.NullString
+	for deadline := time.Now().Add(3 * projectorInterval); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		_ = ro.QueryRow(`SELECT title FROM v_sessions WHERE title IS NOT NULL`).Scan(&title)
+		if title.Valid {
+			break
+		}
+	}
+	if title.String != "hello" {
+		t.Errorf("title %q, want the projector to have titled the session", title.String)
 	}
 	stop() // shutdown drains the queue, so the turn is on disk afterwards
 

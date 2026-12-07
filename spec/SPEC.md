@@ -202,7 +202,9 @@ An implementation of `memory_query` MUST:
 - **Q4.** Enforce a wall-clock timeout (default 2 s) by interrupting the statement.
 - **Q5.** Cap returned rows (default 100, max 500) and cell size (default 2,000 chars, longer values cut with `…`).
 
-It SHOULD restrict reads to the `v_*` views (and the tables they read through) using an authorizer callback where the driver supports one. In SQLite, the authorizer's `SQLITE_READ` callback reports the inner-most view as its last argument, so the rule is: allow `SQLITE_SELECT` and allowlisted `SQLITE_FUNCTION`; allow `SQLITE_READ` when the table or the reporting view starts with `v_`; deny everything else. (Verified against SQLite 3.53 with the reference DDL.)
+It SHOULD restrict reads to the documented views (and the tables they read through) using an authorizer callback where the driver supports one. In SQLite, the authorizer's `SQLITE_READ` callback reports the inner-most view as its last argument, so the rule is: allow `SQLITE_SELECT`, `SQLITE_RECURSIVE` and allowlisted `SQLITE_FUNCTION`; allow `SQLITE_READ` when the table or the reporting view is one of the views in §5 (exact name, not a prefix), or when the read has no schema name (a recursive CTE reading itself; stored tables always report one); deny everything else.
+
+SQLite reports a CTE's name in the same argument as a view's, so `WITH v_events AS (SELECT … FROM events) SELECT … FROM v_events` passes the authorizer while reading a base table. An implementation that relies on the authorizer MUST therefore also reject, as `forbidden`, any statement that defines a CTE whose name starts with `v_` (case-insensitive, quoted or not). (Verified against SQLite 3.54.1 with the reference DDL; see `docs/decisions/0001-sqlite-driver.md`.)
 
 ---
 

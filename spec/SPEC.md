@@ -140,8 +140,8 @@ Implementations MUST accept unknown `payload` fields and MUST NOT reject events 
 
 ### 3.4 Content limits
 
-- `content` is indexed up to **32,768 bytes** (UTF-8, cut on a character boundary).
-- Longer content MUST be stored whole in the blob store, keyed by SHA-256. The indexed `content` then holds the first 24,576 bytes, the marker `\n…[truncated]…\n`, and the last 8,192 bytes, and `content_truncated` is true.
+- `content` of up to **32,768 bytes** (UTF-8) is indexed whole.
+- Longer content MUST be stored whole in the blob store, keyed by the SHA-256 of its (scrubbed, §11.1) UTF-8 bytes. The indexed `content` then holds at most the first 24,576 bytes, the 19-byte marker `\n…[truncated]…\n`, and at most the last 8,192 bytes, each part cut on a character boundary, and `content_truncated` is true. A truncated `content` is therefore up to 32,787 bytes.
 - `memory_read` (§6.4) returns indexed content by default and the full blob only when asked.
 
 ---
@@ -316,7 +316,7 @@ Store-assigned fields (`event_id`, `seq`, `ingested_at`, `content_truncated`, `b
 
 ### 7.2 Validation
 
-Events MUST validate against `schemas/event.schema.json` (with store-assigned fields optional). A batch is all-or-nothing. JSON Schema 2020-12 treats `format` as an annotation by default, so implementations MUST either enable format assertion or parse `ts` explicitly; an unparseable `ts` is `invalid_argument`.
+Events MUST validate against `schemas/event.schema.json`. Store-assigned fields are removed before validation, so a supplied value is ignored rather than rejected (§7.1). Events of kind `redaction` are rejected with `invalid_argument`: only the redaction operation (§11.2) writes them. A batch is all-or-nothing. JSON Schema 2020-12 treats `format` as an annotation by default, so implementations MUST either enable format assertion or parse `ts` explicitly; an unparseable `ts` is `invalid_argument`.
 
 ### 7.3 Idempotency
 
@@ -488,7 +488,8 @@ No one, in normal operation: the projector runs in the background inside `sijill
 ### 11.2 Redaction
 
 - Redaction targets events by id, by session, or by time range, via CLI or admin API only.
-- It appends a `redaction` event, then for each target event sets `redacted=1` and clears `content`, `payload`, `attrs` and `blob_sha256` (the only UPDATE the storage layer allows), deletes its FTS entry and its blob (if no other event references the blob), deletes cached model outputs that used it (`llm_cache_sources`), and invalidates derived rows via `provenance` (§9.5).
+- It appends a `redaction` event (actor `harness`) to the reserved session `sijill:admin`, so redaction never changes the shape of the sessions it targets. Events of kind `redaction` and events already redacted are never targets.
+- In the same transaction, for each target event it sets `redacted=1` and clears `content`, `payload`, `attrs` and `blob_sha256` (the only UPDATE the storage layer allows), deletes its FTS entry and its blob (if no other event references the blob), deletes cached model outputs that used it (`llm_cache_sources`), and invalidates derived rows via `provenance` (§9.5): rows that can be recomputed are marked stale with their derived values cleared until the projector recomputes them, and entity rows pointing at the event are deleted.
 - The `redaction` event itself records only targets and reason, never the redacted content.
 - With `secure_delete=ON`, SQLite overwrites the freed content on disk. Operators SHOULD run `VACUUM` after large redactions.
 - Event ids, sessions, `seq`, `ts`, `actor` and `kind` remain, so the log's shape is preserved and the model can see that something was removed.

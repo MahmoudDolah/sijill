@@ -41,13 +41,13 @@ Work top to bottom. Each milestone ends with its acceptance criteria passing in 
 
 ## M4 — Proxy (non-streaming)
 
-- [ ] `sijill serve` with config (§12), loopback listeners, upstream pass-through for `/v1/models` and other routes.
-- [ ] Session identification: header, then chained-hash prefix matching (§8.1.2), persisted in `proxy_chains`.
-- [ ] Recording of only new messages, divergence handling with `compaction_marker` (§8.1.3), async bounded write queue.
-- [ ] Tool injection rules (§8.1.4), L0 injection into the first system message (§8.1.5).
-- [ ] Internal tool loop with budgets (§8.1.6, §6.8), internal events flagged.
-- [ ] Fail-open on store errors; `Authorization` never recorded.
-- [ ] Tests with a fake upstream: multi-turn session, resent history not double-logged, compaction, tool-name collision, `tool_choice: none`, loop with budget exhaustion, store down.
+- [x] `sijill serve` with config (§12), loopback listeners, upstream pass-through for `/v1/models` and other routes.
+- [x] Session identification: header, then chained-hash prefix matching (§8.1.2), persisted in `proxy_chains`.
+- [x] Recording of only new messages, divergence handling with `compaction_marker` (§8.1.3), async bounded write queue.
+- [x] Tool injection rules (§8.1.4), L0 injection into the first system message (§8.1.5).
+- [x] Internal tool loop with budgets (§8.1.6, §6.8), internal events flagged.
+- [x] Fail-open on store errors; `Authorization` never recorded.
+- [x] Tests with a fake upstream: multi-turn session, resent history not double-logged, compaction, tool-name collision, `tool_choice: none`, loop with budget exhaustion, store down.
 
 **Done when:** a real local model behind llama.cpp or Ollama answers a question that needs an earlier session, through the proxy, with the tool calls visible in the log as internal events.
 

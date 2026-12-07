@@ -4,10 +4,10 @@ Work top to bottom. Each milestone ends with its acceptance criteria passing in 
 
 ## M0 — Skeleton and driver spike
 
-- [ ] Go module, `cmd/sijill` with subcommand stubs, Makefile, golangci-lint config, CI running test + lint.
-- [ ] Spike test for each SQLite driver candidate: FTS5 present, JSON functions present, authorizer callback, interrupting a long query, WAL + read-only second connection.
-- [ ] Pick the driver; write `docs/decisions/0001-sqlite-driver.md`.
-- [ ] Port the spec checks from `spec/checks/` (DDL behavior, schema samples, cross-file consistency) into Go tests, or keep them as a CI step.
+- [x] Go module, `cmd/sijill` with subcommand stubs, Makefile, golangci-lint config, CI running test + lint.
+- [x] Spike test for each SQLite driver candidate: FTS5 present, JSON functions present, authorizer callback, interrupting a long query, WAL + read-only second connection.
+- [x] Pick the driver; write `docs/decisions/0001-sqlite-driver.md`. (Chose `modernc.org/sqlite`.)
+- [x] Port the spec checks from `spec/checks/` (DDL behavior, schema samples, cross-file consistency) into Go tests, or keep them as a CI step. (Kept as a CI step and `make spec-check`.)
 
 **Done when:** spike tests pass for the chosen driver and the ADR records why.
 

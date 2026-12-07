@@ -2,7 +2,7 @@
 // it from a test with a Backend constructor; sqlite_test.go runs it against
 // the reference store. M1 covers event schema, immutability, ordering,
 // idempotency, truncation and redaction; M2 adds search, read, query safety,
-// views and errors, exercised through the tool layer.
+// views and errors, exercised through the tool layer. M6 adds staleness.
 package conformance
 
 import (
@@ -35,6 +35,9 @@ type Backend struct {
 	Tools Caller
 	// Close shuts the store down, so the errors area can check `unavailable`.
 	Close func() error
+	// Project runs the deterministic projector once, until it has caught up
+	// with the log (SPEC §9). The staleness area needs it.
+	Project func(ctx context.Context) error
 }
 
 // Caller runs one memory tool call and returns its JSON result;
@@ -57,4 +60,5 @@ func Run(t *testing.T, newBackend func(t *testing.T) Backend) {
 	t.Run("query_safety", func(t *testing.T) { testQuerySafety(t, newBackend(t)) })
 	t.Run("views", func(t *testing.T) { testViews(t, newBackend(t)) })
 	t.Run("errors", func(t *testing.T) { testErrors(t, newBackend) })
+	t.Run("staleness", func(t *testing.T) { testStaleness(t, newBackend) })
 }

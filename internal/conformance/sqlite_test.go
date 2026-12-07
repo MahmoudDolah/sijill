@@ -10,6 +10,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/MahmoudDolah/sijill/internal/projector"
 	"github.com/MahmoudDolah/sijill/internal/sqlguard"
 	"github.com/MahmoudDolah/sijill/internal/store"
 	"github.com/MahmoudDolah/sijill/internal/tools"
@@ -39,6 +40,8 @@ func TestReferenceStore(t *testing.T) {
 		}
 		closeAll := func() error { return errors.Join(g.Close(), s.Close()) }
 		t.Cleanup(func() { _ = raw.Close(); _ = closeAll() })
-		return Backend{Store: s, DB: raw, Tools: tl, Close: closeAll}
+		p := projector.New(s, projector.Options{Logger: log})
+		project := func(ctx context.Context) error { _, err := p.Run(ctx); return err }
+		return Backend{Store: s, DB: raw, Tools: tl, Close: closeAll, Project: project}
 	})
 }

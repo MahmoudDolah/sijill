@@ -1,0 +1,627 @@
+# Sijill — Specification
+
+*Sijill* (سجل) is the register in which a qadi's court recorded its cases, in date order, kept by a scribe and consulted later. It is still the everyday Arabic word for a log or record.
+
+| | |
+|---|---|
+| **Version** | 0.1.0-draft |
+| **Status** | Draft |
+| **Date** | 2026-12-06 |
+| **Reference implementation** | Go core (`sijill` binary), Python eval harness |
+
+The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as described in RFC 2119.
+Sections marked *(informative)* are explanation, not requirements.
+
+---
+
+## 0. Summary *(informative)*
+
+Sijill is an open, model-agnostic memory layer for LLM agents. Every turn of every session is appended, verbatim, to an immutable **event log**. Agents retrieve from it by running a small loop of **search, read and query** calls, through four standard tools that any tool-calling model can use. Two optional **derived layers** (a hot cache and a scent index) make retrieval faster, but they are always rebuildable from the log and never replace it.
+
+What Sijill standardizes:
+
+1. **The event schema** (§3), the unit of storage.
+2. **The tool contract** (§6), four tools with JSON Schema inputs and outputs.
+3. **The query surface** (§5), a set of documented read-only SQL views.
+4. **The ingest API** (§7), how harnesses and importers write events.
+5. **Conformance** (§13), how to tell whether a backend complies.
+
+What Sijill leaves to implementations: storage engine, ranking details, how derived layers are computed, and which wire protocols a given adapter speaks.
+
+The design follows from one observation, argued in Hatchery's "The bitter lesson for agent memory" (Dec 2026): memory systems that compress experience at write time lose what later questions need, and capable models do better by searching the raw history at query time. Appendix B records the rationale and where this spec goes beyond that post.
+
+---
+
+## 1. Goals and non-goals
+
+### 1.1 Goals
+
+- **G1 Lossless.** Store everything that crossed the wire, except secrets scrubbed by policy (§11.1).
+- **G2 Model-agnostic.** Work with any model that can call tools, local or hosted, through standard adapters.
+- **G3 Closed-loop retrieval.** The model decides when it has enough and can always reach raw events.
+- **G4 Rebuildable derived state.** Anything not in the log can be deleted and rebuilt from it.
+- **G5 Measurable.** Every layer can be switched on and off and evaluated on its own (§14).
+- **G6 Local-first.** A single binary and a single SQLite file are enough to run it.
+
+### 1.2 Non-goals (v0.1)
+
+- Multi-tenant hosting (planned for v2; storage sits behind an interface so this stays possible).
+- Letting the model write memory. The harness records; the model only reads (§6.0).
+- Semantic or embedding search as a requirement. It MAY be added as an optional extension (§6.7).
+- Agent-to-agent memory sharing or memory transfer formats.
+
+---
+
+## 2. Architecture
+
+```
+ clients          MCP client     tool-calling client      agent with a shell
+                      |                  |                        |
+ adapters         MCP server     OpenAI-compatible proxy    CLI + read-only SQL
+                      \                  |                        /
+                       +---- tool contract: describe / search / read / query ----+
+                       |                                                          |
+ memory core      L0 hot cache      L1 scent index          L2 event log (source of truth)
+                     ^                  ^                         ^
+                     +---- projector ---+                         +---- ingestion
+```
+
+| Layer | Name | Hops to reach | Contents | Authority |
+|---|---|---|---|---|
+| L0 | Hot cache | 0 (injected into the prompt) | Small set of facts needed on most turns | Derived |
+| L1 | Scent index | 1 | Session titles and summaries, entity → event pointers | Derived |
+| L2 | Event log | 1+ | Every event, verbatim | **Source of truth** |
+
+Components:
+
+- **Adapters** expose the tool contract over a wire protocol. v0.1 defines the OpenAI-compatible proxy (§8.1) and the CLI (§8.3). MCP (§8.2) follows.
+- **Ingestion** appends events: the proxy for live traffic, importers for existing transcripts, the ingest API for harnesses (§7).
+- **Projector** is a background worker that builds L0 and L1 from L2 (§9).
+
+Invariants:
+
+- **I1.** L2 is append-only. The only permitted change to a stored event is redaction (§11.2).
+- **I2.** Every derived row records the event ids it was derived from (provenance).
+- **I3.** No tool lets the model write L0, L1 or L2.
+- **I4.** If the memory core fails, adapters MUST fail open: the user's request proceeds without memory.
+
+---
+
+## 3. Event model
+
+### 3.1 Event fields
+
+The canonical JSON form is defined in `schemas/event.schema.json`. Summary:
+
+| Field | Type | Req. | Set by | Description |
+|---|---|---|---|---|
+| `event_id` | string (ULID) | yes | store | Globally unique, lexicographically sortable by ingestion time. |
+| `session_id` | string | yes | ingester | Groups events into a session. 1–128 chars of `[A-Za-z0-9_.:-]`. |
+| `seq` | integer ≥ 1 | yes | store | Position within the session, contiguous from 1. |
+| `ts` | string (RFC 3339, UTC) | yes | ingester | When the event **happened**. Importers and benchmarks MUST preserve original timestamps. |
+| `ingested_at` | string (RFC 3339, UTC) | yes | store | When the store accepted it. |
+| `actor` | enum | yes | ingester | `user`, `assistant`, `tool`, `system`, `harness`. |
+| `kind` | enum | yes | ingester | See §3.2. |
+| `name` | string | no | ingester | Tool name for `tool_call` / `tool_result`; otherwise optional label. |
+| `content` | string | no | ingester | Human-readable text. This is what full-text search indexes. |
+| `content_truncated` | boolean | yes | store | True if `content` was cut to the indexing limit (§3.4). |
+| `blob_sha256` | string | no | store | Full original content, stored as a blob when truncated. |
+| `payload` | object | no | ingester | Structured data for the kind (§3.2). Not full-text indexed. |
+| `parent_id` | string (ULID) | no | ingester | Causal parent, e.g. a `tool_result` points at its `tool_call`. |
+| `source` | object | yes | ingester | `{adapter, client?, model?, ref?}`. `ref` is an idempotency key (§7.3). |
+| `attrs` | object | no | ingester | Flat map of string → scalar. Keys use OTel GenAI names where a mapping exists (Appendix A), otherwise `sijill.*`. |
+| `internal` | boolean | yes | ingester | True for memory-tool traffic generated by Sijill itself (§8.1.6). Excluded from search by default. |
+| `redacted` | boolean | yes | store | True once redacted (§11.2). |
+| `schema_version` | string | yes | store | Event schema version, `"0.1"`. |
+
+### 3.2 Kinds and payloads
+
+| `kind` | Typical `actor` | `payload` |
+|---|---|---|
+| `message` | user, assistant, system | `{role, finish_reason?}` |
+| `tool_call` | assistant | `{tool_call_id, arguments}` — `arguments` is the parsed JSON object when valid, else the raw string |
+| `tool_result` | tool | `{tool_call_id, is_error}` |
+| `feedback` | user, harness | `{target_event_id?, signal, score?}` — `signal` ∈ `positive`, `negative`, `correction`, `task_result` |
+| `note` | user | `{}` — something the user explicitly asked to be remembered; `content` holds it |
+| `session_start` | harness | `{cwd?, project?, client_version?}` |
+| `session_end` | harness | `{reason?}` |
+| `compaction_marker` | harness | `{kept_prefix_len, dropped_count}` — the client rewrote its own history (§8.1.3) |
+| `redaction` | harness | `{target: {event_ids?, session_id?, before?, after?}, reason?}` |
+
+Implementations MUST accept unknown `payload` fields and MUST NOT reject events whose `attrs` contain unknown keys.
+
+### 3.3 Identity and ordering
+
+- `event_id` MUST be a ULID generated by the store, monotonic within one store process.
+- The store MUST normalize `ts` and `ingested_at` to UTC with exactly six fractional digits and a trailing `Z` (`2026-12-06T23:54:33.116198Z`), so string order equals time order.
+- Ingesters SHOULD set `parent_id` on every `tool_result` to its `tool_call` event. Unlike `payload.tool_call_id`, `parent_id` survives redaction.
+- `seq` MUST be assigned by the store at append time, as `max(seq)+1` within the session, inside the same transaction as the insert.
+- Ordering within a session is by `seq`. Ordering across sessions is by `ts`, then `event_id`.
+
+### 3.4 Content limits
+
+- `content` is indexed up to **32,768 bytes** (UTF-8, cut on a character boundary).
+- Longer content MUST be stored whole in the blob store, keyed by SHA-256. The indexed `content` then holds the first 24,576 bytes, the marker `\n…[truncated]…\n`, and the last 8,192 bytes, and `content_truncated` is true.
+- `memory_read` (§6.4) returns indexed content by default and the full blob only when asked.
+
+---
+
+## 4. Storage (reference: SQLite)
+
+The normative requirements are behavioral (§4.1). The reference DDL is `schemas/sqlite.sql`.
+
+### 4.1 Requirements
+
+- **S1.** The event table MUST reject `DELETE`, and MUST reject `UPDATE` except the redaction transition (§11.2). The reference DDL enforces this with triggers so that a bug in application code cannot violate I1.
+- **S2.** Full-text search MUST cover `content` and `name`. The reference uses an FTS5 external-content table with `porter unicode61` tokenization.
+- **S3.** Append MUST be atomic: event row, FTS row, blob (if any) and deterministic projections (§9.2) commit in one transaction.
+- **S4.** The store MUST record its schema version and run forward-only migrations.
+- **S5.** The store MUST verify at startup that FTS5 and JSON functions are available and refuse to start otherwise.
+- **S6.** SQLite stores SHOULD run with `journal_mode=WAL`, `foreign_keys=ON`, `secure_delete=ON` (so redacted content is overwritten on disk, §11.2) and a busy timeout of at least 5 s.
+
+### 4.2 Tables (reference)
+
+| Table | Kind | Purpose |
+|---|---|---|
+| `events` | log | The event log. |
+| `events_fts` | index | FTS5 index over `events.content`, `events.name`. |
+| `blobs` | log | Full content of truncated events, by SHA-256. |
+| `sessions` | deterministic projection | One row per session: first/last event, counts, client, model, project. |
+| `l1_session_summaries` | model-derived projection | Title, summary, topics per session. |
+| `l1_entities` | deterministic projection | Entity (file path, URL, error name, …) → event. |
+| `l0_facts` | projection | Hot facts with values and provenance. |
+| `provenance` | projection metadata | (derived table, derived key) → source event id. |
+| `projection_state` | projection metadata | Version, generation, watermark, status per projection. |
+| `llm_cache` | projection metadata | Content-addressed cache of model-derived outputs. |
+| `meta` | store metadata | Schema version, store id, created time. |
+
+---
+
+## 5. Query surface
+
+The `memory_query` tool (§6.5) and `sijill query` CLI run SQL against **documented views only**. Views are the public, versioned contract; base tables may change between versions.
+
+| View | Columns |
+|---|---|
+| `v_events` | `event_id, session_id, seq, ts, actor, kind, name, content, content_truncated, parent_id, tool_call_id, is_error, model` — excludes `internal` events; `content` is NULL when redacted |
+| `v_sessions` | `session_id, started_at, last_event_at, event_count, client, model, project, title, summary, summary_stale` |
+| `v_tool_calls` | `call_event_id, result_event_id, session_id, ts, name, arguments, is_error, result_excerpt` |
+| `v_feedback` | `event_id, session_id, ts, signal, score, target_event_id, content` |
+| `v_facts` | `key, value, as_of_event_id, stale, source_event_ids` |
+| `v_entities` | `entity_type, value, event_id, session_id, ts` |
+
+Column types and semantics are defined in `schemas/sqlite.sql` and returned by `memory_describe`. Adding a column is a minor version change; removing or renaming one is a major change.
+
+### 5.1 Query safety
+
+An implementation of `memory_query` MUST:
+
+- **Q1.** Run on a separate read-only connection (`mode=ro` and `PRAGMA query_only=ON`).
+- **Q2.** Accept exactly one statement, which must be a `SELECT` or `WITH … SELECT`.
+- **Q3.** Reject `ATTACH`, `PRAGMA`, and any write, using the driver's authorizer or `sqlite3_stmt_readonly` plus statement inspection.
+- **Q4.** Enforce a wall-clock timeout (default 2 s) by interrupting the statement.
+- **Q5.** Cap returned rows (default 100, max 500) and cell size (default 2,000 chars, longer values cut with `…`).
+
+It SHOULD restrict reads to the `v_*` views (and the tables they read through) using an authorizer callback where the driver supports one. In SQLite, the authorizer's `SQLITE_READ` callback reports the inner-most view as its last argument, so the rule is: allow `SQLITE_SELECT` and allowlisted `SQLITE_FUNCTION`; allow `SQLITE_READ` when the table or the reporting view starts with `v_`; deny everything else. (Verified against SQLite 3.53 with the reference DDL.)
+
+---
+
+## 6. Tool contract
+
+Exact input and output schemas are in `schemas/tools.schema.json`. This section is normative for behavior.
+
+### 6.0 Principles
+
+- Four read-only tools: `memory_describe`, `memory_search`, `memory_read`, `memory_query`. Names use underscores so they are valid function names in every major tool-calling format.
+- There is no write tool. A user's "remember this" is captured by the harness as a `note` event.
+- Results favor **information scent**: ids, titles and short snippets first, full content only on `memory_read`.
+- Every derived value in a result carries `stale` and, where relevant, `as_of_event_id`.
+- Errors are returned as tool results, not transport errors (§6.6), so the model can recover.
+- Input schemas are flat objects with no top-level `oneOf`/`anyOf`, so they work with strict tool modes and grammar-constrained decoding in local runtimes. Cross-field rules (such as `memory_read`'s modes) are checked by the server and reported as `invalid_argument`.
+
+### 6.1 Tool descriptions
+
+Adapters MUST present these descriptions to the model (they MAY append, not replace):
+
+- **memory_describe** — "Overview of your long-term memory: what is stored, recent sessions, known facts, and the SQL views you can query. Call this first if you are unsure where to look."
+- **memory_search** — "Full-text search over past events (messages, tool calls, results). Returns short snippets with event ids. Use quotes for phrases, OR for alternatives, a trailing * for prefixes. Search again with different words if results are thin."
+- **memory_read** — "Read full events by id, or a window of events around one event in a session. Use after memory_search to see context."
+- **memory_query** — "Run one read-only SQL SELECT against the memory views (see memory_describe). Use for counts, filters, joins and 'latest value of X' questions."
+
+### 6.2 memory_describe
+
+Input: `{include?: ["store","facts","sessions","views","help"]}` (default: all).
+
+Output includes: store stats (`event_count`, `session_count`, `first_ts`, `last_ts`, `sijill_version`, `schema_version`); up to 20 L0 facts; the 10 most recent sessions with titles; the view catalog with column descriptions; a short search-syntax help string; and the caller's remaining budget (§6.8).
+
+### 6.3 memory_search
+
+Input: `query` (required), optional filters `session_id`, `actor[]`, `kind[]`, `since`, `until`, `include_internal` (default false), and paging `limit` (default 10, max 50), `offset`.
+
+Behavior:
+
+- **Query syntax.** Accept bare terms, `"phrases"`, `OR`, `NOT`, and trailing `*`. Reject column filters and other FTS5 operators. If the sanitized query fails to parse, retry once with every token quoted, and report the query actually used in `query_used`.
+- **Ranking.** `bm25` with `content` weighted 1.0 and `name` weighted 2.0, ties broken by newer `ts`. Implementations MAY use other ranking and MUST report it in `memory_describe.help`.
+- **Snippets.** Each hit carries a snippet of about 32 tokens around the match, with matches wrapped in `«` `»`.
+- **Empty results.** Return `hits: []` and a `hint` suggesting broader terms, `OR` alternatives or prefixes.
+- Each hit includes `session_title` from L1 when available (and `session_title_stale`).
+
+### 6.4 memory_read
+
+Input is exactly one of:
+
+- `{event_ids: [...]}` (1–20 ids), or
+- `{session_id, around_event_id?, before?, after?}` (window; defaults 5 and 5, max 25 each; without `around_event_id`, the session's last events), or
+- `{session_id, from_seq, to_seq}` (range, max 50 events).
+
+Optional: `max_chars_per_event` (default 4,000, max 32,768), `full_content` (default false; when true and a blob exists, return the blob, still capped by `max_chars_per_event`).
+
+Redacted events are returned with `content: null` and `redacted: true` so the model can see a gap exists.
+
+### 6.5 memory_query
+
+Input: `{sql, params?, limit?}`. Output: `{columns, rows, row_count, truncated, elapsed_ms}`. Safety per §5.1.
+
+### 6.6 Errors
+
+Every tool returns either a result object or `{"error": {"code", "message", "hint?"}}`.
+
+| `code` | Meaning |
+|---|---|
+| `invalid_argument` | Input failed schema validation. |
+| `syntax_error` | Search or SQL syntax could not be parsed. |
+| `not_found` | Unknown event or session id. |
+| `forbidden` | SQL tried to write, attach, pragma, or read outside the views. |
+| `timeout` | Query exceeded its time limit. |
+| `budget_exhausted` | Per-turn budget used up (§6.8). |
+| `unavailable` | Store not reachable. Adapters treat this as fail-open (I4). |
+| `internal` | Anything else. |
+
+### 6.7 Extensions
+
+Implementations MAY add tools prefixed `memory_x_` (for example `memory_x_semantic_search`). Conformance (§13) only covers the four core tools. Extensions MUST NOT write to the store.
+
+### 6.8 Budgets
+
+Adapters that run a tool loop on the model's behalf (§8.1) MUST enforce per-turn limits:
+
+| Limit | Default |
+|---|---|
+| Memory tool calls per user turn | 8 |
+| Memory result size per user turn | 12,000 tokens (estimated as bytes/4) |
+| Wall time spent in memory tools per turn | 10 s |
+
+When a limit is hit, the next memory tool call returns `budget_exhausted` with hint "Answer with what you have." Remaining budget is reported by `memory_describe`.
+
+---
+
+## 7. Ingest API
+
+### 7.1 Interface
+
+The store exposes one write operation, `Append(events[]) → results[]`. Over HTTP (admin listener only, §8.1.8):
+
+```
+POST /sijill/v1/events
+Content-Type: application/json
+
+{"events": [ <event without store-assigned fields> ]}
+→ 200 {"results": [{"event_id", "session_id", "seq", "duplicate": bool}]}
+```
+
+Store-assigned fields (`event_id`, `seq`, `ingested_at`, `content_truncated`, `blob_sha256`, `redacted`, `schema_version`) MUST be ignored if supplied.
+
+### 7.2 Validation
+
+Events MUST validate against `schemas/event.schema.json` (with store-assigned fields optional). A batch is all-or-nothing. JSON Schema 2020-12 treats `format` as an annotation by default, so implementations MUST either enable format assertion or parse `ts` explicitly; an unparseable `ts` is `invalid_argument`.
+
+### 7.3 Idempotency
+
+If `source.ref` is present it MUST be unique per store. Appending an event whose `source.ref` already exists returns the existing ids with `duplicate: true` and writes nothing. Importers MUST set `source.ref` (for example `claude-code:<file-path>:<message-uuid>`), so re-imports are safe.
+
+### 7.4 Importers (v0.1)
+
+- **Claude Code** transcripts (`~/.claude/projects/**/*.jsonl`). The format is not a published standard; the importer is best-effort, tested against recorded fixtures, and MUST skip unknown record types with a warning rather than fail.
+- **Codex** transcripts: planned, same rules.
+- **Benchmark loaders** (eval harness, §14) use the HTTP ingest API and MUST preserve dataset timestamps in `ts`.
+
+---
+
+## 8. Adapters
+
+### 8.1 OpenAI-compatible proxy (v0.1)
+
+The proxy sits between any OpenAI-compatible client and any OpenAI-compatible model server (llama.cpp, vLLM, Ollama, LM Studio, or a hosted API). It records traffic and gives the model the memory tools, with no client changes.
+
+#### 8.1.1 Endpoints
+
+| Endpoint | Behavior |
+|---|---|
+| `POST /v1/chat/completions` | Full memory behavior, streaming and non-streaming. |
+| `GET /v1/models` | Pass through. |
+| Anything else under `/v1/` | Pass through unchanged, not recorded. |
+
+Planned: `/v1/responses` (Open Responses) and Anthropic `/v1/messages` front-ends. Each is a translation layer onto the same core and MUST NOT change the event schema or tool contract.
+
+#### 8.1.2 Session identification
+
+In order of precedence:
+
+1. Header `X-Sijill-Session: <id>`.
+2. Prefix matching: the proxy keeps, per session, a hash chain of normalized messages (`role` + `content` + tool calls, whitespace-trimmed), where `hash_k = sha256(hash_{k-1} || message_k)`. Because each hash covers the whole prefix, the longest match is a single indexed lookup over the request's chain hashes. A request continues the session with the longest matching prefix, provided the match covers at least the system message (if any) and the first user message.
+3. Otherwise a new session is created, with a `session_start` event.
+
+Session hash chains MUST be persisted (they are rebuildable from the log) so sessions survive restarts.
+
+#### 8.1.3 Recording
+
+- Only messages **after** the matched prefix are appended, so the resent history is not logged twice.
+- If the request diverges from the stored chain inside the session (the client edited or compacted its history), the proxy appends a `compaction_marker` and then the divergent messages with `attrs["sijill.replayed"]=true`.
+- After the upstream response completes, the assistant message and any tool calls are appended.
+- A client's own tool results arrive in the next request and are recorded as `tool_result` events linked by `tool_call_id`.
+- Recording MUST NOT delay forwarding of the upstream response to the client by more than the time to enqueue the write. Writes happen asynchronously through a bounded queue; if the queue is full the proxy drops the write, logs an error, and increments a counter. It never blocks the client.
+
+#### 8.1.4 Tool injection
+
+- The four memory tools are added to the request's `tools`.
+- If the client set `tool_choice` to `"none"` or forced a specific function, no tools are injected.
+- If a client tool's name collides with a memory tool, the client's tool wins, memory tools are not injected for that request, and a warning is logged.
+
+#### 8.1.5 L0 injection
+
+When enabled (default on), the proxy adds an L0 block to the system prompt: up to 800 tokens of facts from `l0_facts` (non-stale first), plus a two-line note that memory tools exist. Because many chat templates accept only one system message, the block is **appended to the first system message**, or inserted as a new first system message if there is none. It is delimited as `<sijill_memory> … </sijill_memory>`.
+
+#### 8.1.6 Internal tool loop
+
+When the model calls memory tools:
+
+1. The proxy executes them (respecting §6.8), appends the calls and results to the conversation, and calls upstream again.
+2. This repeats until the model returns a response with no memory tool calls, or the budget is exhausted.
+3. The client sees only the final response. If the final response contains client tool calls, they are returned to the client as normal.
+4. If a response mixes memory and client tool calls, the proxy executes the memory calls and re-queries; it does not return a partial set of client calls.
+5. All memory tool calls and results are recorded with `internal: true`.
+
+#### 8.1.7 Streaming
+
+When the client requests `stream: true`:
+
+- Text deltas are forwarded immediately.
+- Tool-call deltas are buffered until the upstream stream ends.
+- If buffered calls include memory tools, the proxy runs the loop (§8.1.6) and streams the follow-up upstream response into the **same** client stream, under one completion id, re-indexing tool-call `index` values so they are consistent. The client receives a single `[DONE]`.
+- Text the model emitted before a memory call ("let me check…") reaches the client. This is accepted behavior in v0.1.
+
+#### 8.1.8 Security and operations
+
+- Binds to `127.0.0.1` by default. The admin API (`/sijill/v1/*`) runs on a separate listener, also loopback-only by default.
+- The `Authorization` header is passed upstream unchanged and MUST NOT be logged or recorded.
+- Secret scrubbing (§11.1) runs before any write.
+- **Fail open (I4).** If the store is unavailable, or a memory tool fails with `unavailable` or `internal`, the proxy forwards the request without memory tools and L0, and the user's request still completes.
+- Upstream errors are returned to the client unchanged.
+
+### 8.2 MCP server (planned, v0.2)
+
+Exposes the four tools over MCP (stdio and Streamable HTTP), targeting the current stable MCP revision. It does not record traffic by itself; the host's transcripts reach the log through importers or the proxy.
+
+### 8.3 CLI
+
+`sijill` subcommands call the same code paths as the tools, so the CLI doubles as a test harness and a shell-agent interface:
+
+| Command | Purpose |
+|---|---|
+| `sijill serve` | Run the proxy (and admin API). |
+| `sijill describe` / `search` / `read` / `query` | The four tools, JSON in and out (`--json`) or human-readable. |
+| `sijill import claude-code [path]` | Import transcripts. |
+| `sijill redact --event <id> \| --session <id> \| --before <ts>` | Redaction (§11.2). Never exposed as a model tool. |
+| `sijill project [--rebuild <projection>]` | Run the projector once, or force a full rebuild. |
+| `sijill doctor` | Check FTS5/JSON support, schema version, integrity, projection status. |
+
+A `SKILL.md` describing the views and commands SHOULD ship with the binary for shell-based agents.
+
+---
+
+## 9. Projector
+
+### 9.1 Projections
+
+Each projection has a name, a version, and is either **deterministic** (computed by code from events) or **model-derived** (computed with an LLM).
+
+| Projection | Type | v0.1 |
+|---|---|---|
+| `sessions` | deterministic | yes (maintained in the append transaction) |
+| `l1_entities` | deterministic | yes |
+| `l0_facts` (from `note` events and rules) | deterministic | yes |
+| `l1_session_summaries` | model-derived | behind a flag |
+| `l0_facts` (LLM-extracted) | model-derived | later |
+
+v0.1 entity extractors: file paths, URLs, exception and error names, git branches and SHAs, tool names, and the first word of shell commands in tool calls.
+
+### 9.2 Incremental processing
+
+- Each projection keeps a **watermark**: the log position (reference: `events.id`) of the last event it processed, in `projection_state`. Log position is used rather than `event_id` because it is strictly increasing even across clock changes.
+- The projector processes events after the watermark in batches and advances the watermark in the same transaction as its writes.
+- Deterministic projections that are cheap per event (`sessions`) MAY be maintained inside the append transaction instead.
+
+### 9.3 Versions and generations
+
+- Every projection row carries a `generation`. `projection_state` names the active generation.
+- A **full rebuild** happens only when the projection's version changes (new code, prompt or model) or on `sijill project --rebuild`. It builds a new generation alongside the active one and switches over atomically when complete. Reads never see a half-built generation.
+- Old generations are deleted after the switch.
+
+### 9.4 Model-derived outputs
+
+- Each output is keyed by `input_hash = sha256(projection name, projection version, model id, prompt version, ordered source event ids and their content hashes)` and cached in `llm_cache`. A rebuild reuses every cached output whose key is unchanged.
+- Model-derived projections call a configurable OpenAI-compatible endpoint (which may be the same local model).
+- Session summaries are produced when a session has been idle for a configurable period (default 15 min) or has ended.
+
+### 9.5 Staleness and invalidation
+
+- A derived row is **stale** when an event that would change it has arrived but has not yet been processed, or when a source event was redacted.
+- On redaction, the projector looks up affected rows in `provenance`, marks them stale, and recomputes them. Rows derived from redacted content MUST NOT be served (other than as stale placeholders without the redacted content) once the redaction commits.
+- Tools return `stale: true` for stale values rather than hiding them, so the model can decide to check L2.
+
+### 9.6 Who triggers rebuilds *(informative)*
+
+No one, in normal operation: the projector runs in the background inside `sijill serve`. An operator may run `sijill project --rebuild` after changing the summarizer model. The model never triggers or waits for a rebuild; while L0/L1 are stale or missing, it can always search L2.
+
+---
+
+## 10. Telemetry
+
+- The binary SHOULD export OpenTelemetry traces and metrics over OTLP when configured.
+- Tool executions are spans named `execute_tool {tool name}` with GenAI attributes (Appendix A). Proxy upstream calls are spans named `chat {model}`.
+- Metrics: memory tool calls per turn, tool latency, result bytes, budget exhaustion count, dropped writes, projection lag (events behind watermark).
+- Prompt and response **content** MUST NOT be exported in telemetry by default.
+
+---
+
+## 11. Privacy, deletion and secrets
+
+### 11.1 Secret scrubbing
+
+- Before any write, content and payloads pass through a scrubber that replaces matches with `[REDACTED:<type>]`.
+- v0.1 ships patterns for common credential formats (cloud provider keys, GitHub and Slack tokens, private-key blocks, bearer tokens, `password=`-style assignments). Patterns are configurable.
+- This is the one deliberate exception to G1: a secret is never worth keeping verbatim.
+
+### 11.2 Redaction
+
+- Redaction targets events by id, by session, or by time range, via CLI or admin API only.
+- It appends a `redaction` event, then for each target event sets `redacted=1` and clears `content`, `payload`, `attrs` and `blob_sha256` (the only UPDATE the storage layer allows), deletes its FTS entry and its blob (if no other event references the blob), deletes cached model outputs that used it (`llm_cache_sources`), and invalidates derived rows via `provenance` (§9.5).
+- The `redaction` event itself records only targets and reason, never the redacted content.
+- With `secure_delete=ON`, SQLite overwrites the freed content on disk. Operators SHOULD run `VACUUM` after large redactions.
+- Event ids, sessions, `seq`, `ts`, `actor` and `kind` remain, so the log's shape is preserved and the model can see that something was removed.
+
+### 11.3 Backups and crypto-shredding *(informative)*
+
+On a single local SQLite file, overwriting is a stronger guarantee than encryption, because the FTS index holds plaintext tokens anyway. Crypto-shredding (a per-subject key whose destruction makes copies unreadable) matters once data is replicated or backed up, and is planned with the multi-tenant v2 storage backend.
+
+---
+
+## 12. Configuration (reference)
+
+`sijill.yaml`, with every key overridable by an `SIJILL_`-prefixed environment variable.
+
+```yaml
+store:
+  path: ~/.local/share/sijill/sijill.db
+proxy:
+  listen: 127.0.0.1:8787
+  upstream: http://127.0.0.1:8080/v1
+  inject_tools: true
+  inject_l0: true
+  l0_max_tokens: 800
+  budget: {max_calls: 8, max_result_tokens: 12000, max_seconds: 10}
+admin:
+  listen: 127.0.0.1:8788
+projector:
+  enabled: true
+  summaries:
+    enabled: false
+    endpoint: http://127.0.0.1:8080/v1
+    model: ""
+    idle_minutes: 15
+scrub:
+  extra_patterns: []
+telemetry:
+  otlp_endpoint: ""
+```
+
+---
+
+## 13. Conformance
+
+A backend conforms to Sijill 0.1 if it passes the conformance suite, which covers:
+
+| Area | Checks |
+|---|---|
+| Event schema | Valid events accepted; invalid rejected; store-assigned fields ignored; unknown payload fields kept. |
+| Immutability | UPDATE (other than redaction) and DELETE on events fail. |
+| Ordering | `seq` contiguous per session under concurrent appends. |
+| Idempotency | Duplicate `source.ref` returns the original ids with `duplicate: true`. |
+| Truncation | Content over 32 KiB is truncated as specified and the blob is retrievable. |
+| Search | Phrase, OR, NOT and prefix queries; filters; paging; snippets; `query_used` fallback; empty-result hint; internal events excluded by default. |
+| Read | By ids, window and range; limits; redacted events shown as gaps. |
+| Query safety | Writes, ATTACH, PRAGMA and multiple statements rejected with `forbidden`; timeout enforced; row and cell caps applied. |
+| Views | Every view and column in §5 exists with the documented meaning. |
+| Errors | Each error code produced in its documented situation. |
+| Redaction | Content gone from events, FTS and blobs; dependent derived rows invalidated. |
+| Staleness | Derived values report `stale` correctly before and after projection. |
+
+The proxy has its own suite: session prefix matching, no double-recording, divergence handling, tool injection rules, internal loop, budgets, streaming reassembly, L0 injection placement, fail-open, and no `Authorization` header in the log.
+
+---
+
+## 14. Evaluation
+
+The eval harness (Python, `eval/`) is part of the project, so every claim about a layer has a number behind it.
+
+### 14.1 Datasets (v0.1)
+
+1. **Dogfood set.** The author's own coding-agent transcripts, imported with `source.ref`, plus about 50 hand-written questions, each with a reference answer and the event ids that support it.
+2. **LongMemEval** (S first, then M).
+3. **BEAM** (100K first, then larger sizes).
+
+Each benchmark history is loaded through the ingest API with original timestamps, into a fresh store per run.
+
+### 14.2 Ablations
+
+| Id | Configuration |
+|---|---|
+| A0 | No memory (history truncated to the model's context) |
+| A1 | L2 only: four tools, no L0 injection, no L1 |
+| A2 | A1 + L1 (session titles, entities; summaries off) |
+| A3 | A2 + L0 injection |
+| A4 | A3 + model-derived session summaries |
+| A5 | A3 + embedding search extension (later) |
+
+Each runs on at least three open models of different sizes (small, medium, large), chosen at eval time.
+
+### 14.3 Metrics
+
+Accuracy (using each benchmark's official scoring where one exists), memory tool calls per question, memory result tokens, total tokens, and wall-clock latency (p50, p95). Results are written as JSON lines with the full configuration, model, spec version and git SHA.
+
+---
+
+## 15. Versioning
+
+- The spec uses semantic versioning. Events carry `schema_version`; `memory_describe` reports `sijill_version`.
+- Minor versions may add optional fields, view columns, tools under `memory_x_`, and error codes. Major versions may change or remove anything.
+- Stores MUST read events written by any earlier minor version of the same major version.
+
+---
+
+## 16. Open questions
+
+1. **Proxy session matching edge cases.** Clients that put timestamps or other volatile text in the system prompt will break prefix matching. Option: normalize with configurable regexes, or require `X-Sijill-Session` for such clients.
+2. **Streaming pre-tool text.** Should the proxy offer a mode that buffers all text until it knows no memory call follows, trading latency for a cleaner response?
+3. **L0 contents.** Which rule-based facts earn a place in the prompt? Start with explicit `note` events and the current project, and measure.
+4. **FTS tokenization for code.** `porter unicode61` splits identifiers such as `prc_usd` and `getUserById` poorly. A second trigram index may help code-heavy transcripts; decide from dogfood results.
+5. **Tool count for small models.** Do small models do better with a single `memory` tool that takes an `action` argument? Test in the eval matrix.
+6. **Benchmark licensing and access.** Confirm terms and download paths for LongMemEval and BEAM before automating them.
+
+---
+
+## Appendix A. OpenTelemetry GenAI mapping *(informative)*
+
+The OTel GenAI semantic conventions are at **Development** stability and live in their own repository (`open-telemetry/semantic-conventions-genai`) since June 2026. Sijill pins a version of them for this mapping and owns its own schema; if OTel renames an attribute, the mapping changes and stored events do not. **Implementers: pin a specific commit or release and verify every name below against it before relying on it.**
+
+| Sijill | OTel GenAI attribute (to verify against the pinned version) |
+|---|---|
+| `session_id` | `gen_ai.conversation.id` |
+| `source.model` | `gen_ai.request.model` / `gen_ai.response.model` |
+| `source.client` | (none; `sijill.client`) |
+| `name` on tool events | `gen_ai.tool.name` |
+| `payload.tool_call_id` | `gen_ai.tool.call.id` |
+| `payload.finish_reason` | `gen_ai.response.finish_reasons` |
+| token usage in `attrs` | `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` |
+| provider in `attrs` | `gen_ai.provider.name` |
+| operation in telemetry | `gen_ai.operation.name` (`chat`, `execute_tool`) |
+
+The planned OTLP receiver ingests spans and log events that carry GenAI content attributes. Most instrumentations do not capture message content unless it is explicitly enabled; without it the receiver can record only metadata.
+
+## Appendix B. Design rationale *(informative)*
+
+- **Why a raw log.** Encoding and consolidation compress events by guessing future questions, and the guess loses information. Hatchery's results show search over a raw log matching or beating dedicated memory systems, with the gap growing as models get stronger.
+- **Why derived layers anyway.** The same post found wiki-style consolidation helped weaker models (Sonnet 5.5, Haiku 5.5, GPT-6 Luna) while adding nothing for the strongest. Most locally run open models are in the weaker group, so L0/L1 are first-class here, but always rebuildable and always measured.
+- **Why the proxy first.** It records traffic and exposes tools in one component and works with any OpenAI-compatible client and server.
+- **Why standardize the log and not memory items.** Existing memory-standard efforts define the shape of compressed memory items. Sijill standardizes what sits underneath them: the raw events and the retrieval contract.
+- **Where Sijill goes beyond the post.** Measured derived layers (the post's L0/L1/L2 design was not implemented or evaluated), a deletion story, per-turn budgets for latency, and an optional semantic search extension to test the cost of keyword-only search.

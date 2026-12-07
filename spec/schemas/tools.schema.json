@@ -1,0 +1,307 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sijill:schema:0.1:tools",
+  "title": "Sijill tool contract",
+  "description": "Inputs and outputs of the four core memory tools (SPEC §6). Adapters build their function definitions from x-sijill-tools: name, description, and the input schema as the function's parameters. Input schemas are flat objects with no top-level oneOf/anyOf so they work with strict tool modes and grammar-constrained decoding; cross-field rules are checked by the server and reported as invalid_argument.",
+  "x-sijill-tools": [
+    {
+      "name": "memory_describe",
+      "description": "Overview of your long-term memory: what is stored, recent sessions, known facts, and the SQL views you can query. Call this first if you are unsure where to look.",
+      "input": { "$ref": "#/$defs/describe_input" },
+      "output": { "$ref": "#/$defs/describe_output" }
+    },
+    {
+      "name": "memory_search",
+      "description": "Full-text search over past events (messages, tool calls, results). Returns short snippets with event ids. Use quotes for phrases, OR for alternatives, a trailing * for prefixes. Search again with different words if results are thin.",
+      "input": { "$ref": "#/$defs/search_input" },
+      "output": { "$ref": "#/$defs/search_output" }
+    },
+    {
+      "name": "memory_read",
+      "description": "Read full events by id, or a window of events around one event in a session. Use after memory_search to see context.",
+      "input": { "$ref": "#/$defs/read_input" },
+      "output": { "$ref": "#/$defs/read_output" }
+    },
+    {
+      "name": "memory_query",
+      "description": "Run one read-only SQL SELECT against the memory views (see memory_describe). Use for counts, filters, joins and 'latest value of X' questions.",
+      "input": { "$ref": "#/$defs/query_input" },
+      "output": { "$ref": "#/$defs/query_output" }
+    }
+  ],
+  "$defs": {
+
+    "ulid": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" },
+    "session_id": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$" },
+    "timestamp": { "type": "string", "format": "date-time" },
+
+    "error_result": {
+      "type": "object",
+      "required": ["error"],
+      "properties": {
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": {
+            "code": { "enum": ["invalid_argument", "syntax_error", "not_found", "forbidden", "timeout",
+                               "budget_exhausted", "unavailable", "internal"] },
+            "message": { "type": "string" },
+            "hint": { "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+
+    "budget": {
+      "description": "Remaining per-turn budget (SPEC §6.8). Null when no adapter loop is enforcing one.",
+      "type": ["object", "null"],
+      "required": ["calls_remaining", "result_tokens_remaining", "seconds_remaining"],
+      "properties": {
+        "calls_remaining": { "type": "integer", "minimum": 0 },
+        "result_tokens_remaining": { "type": "integer", "minimum": 0 },
+        "seconds_remaining": { "type": "number", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+
+    "fact": {
+      "type": "object",
+      "required": ["key", "value", "as_of_event_id", "stale"],
+      "properties": {
+        "key": { "type": "string" },
+        "value": { "type": "string" },
+        "as_of_event_id": { "$ref": "#/$defs/ulid" },
+        "stale": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+
+    "session_ref": {
+      "type": "object",
+      "required": ["session_id", "started_at", "last_event_at", "event_count"],
+      "properties": {
+        "session_id": { "$ref": "#/$defs/session_id" },
+        "title": { "type": ["string", "null"] },
+        "title_stale": { "type": ["boolean", "null"] },
+        "started_at": { "$ref": "#/$defs/timestamp" },
+        "last_event_at": { "$ref": "#/$defs/timestamp" },
+        "event_count": { "type": "integer", "minimum": 0 },
+        "project": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    },
+
+    "event_view": {
+      "type": "object",
+      "required": ["event_id", "session_id", "seq", "ts", "actor", "kind", "content", "content_truncated",
+                   "has_blob", "redacted"],
+      "properties": {
+        "event_id": { "$ref": "#/$defs/ulid" },
+        "session_id": { "$ref": "#/$defs/session_id" },
+        "seq": { "type": "integer", "minimum": 1 },
+        "ts": { "$ref": "#/$defs/timestamp" },
+        "actor": { "enum": ["user", "assistant", "tool", "system", "harness"] },
+        "kind": { "type": "string" },
+        "name": { "type": ["string", "null"] },
+        "content": { "type": ["string", "null"], "description": "Null when redacted or empty." },
+        "content_truncated": { "type": "boolean", "description": "True if cut by the store at ingest or by max_chars_per_event." },
+        "has_blob": { "type": "boolean" },
+        "parent_id": { "type": ["string", "null"] },
+        "tool_call_id": { "type": ["string", "null"] },
+        "redacted": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+
+    "describe_input": {
+      "type": "object",
+      "properties": {
+        "include": {
+          "type": "array",
+          "description": "Sections to return. Default: all.",
+          "items": { "type": "string", "enum": ["store", "facts", "sessions", "views", "help"] },
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false
+    },
+
+    "describe_output": {
+      "oneOf": [
+        { "$ref": "#/$defs/error_result" },
+        {
+          "type": "object",
+          "properties": {
+            "store": {
+              "type": "object",
+              "required": ["event_count", "session_count", "sijill_version", "schema_version"],
+              "properties": {
+                "event_count": { "type": "integer", "minimum": 0 },
+                "session_count": { "type": "integer", "minimum": 0 },
+                "first_ts": { "type": ["string", "null"] },
+                "last_ts": { "type": ["string", "null"] },
+                "sijill_version": { "type": "string" },
+                "schema_version": { "type": "string" }
+              },
+              "additionalProperties": false
+            },
+            "facts": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/fact" } },
+            "recent_sessions": { "type": "array", "maxItems": 10, "items": { "$ref": "#/$defs/session_ref" } },
+            "views": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name", "description", "columns"],
+                "properties": {
+                  "name": { "type": "string", "pattern": "^v_[a-z_]+$" },
+                  "description": { "type": "string" },
+                  "columns": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["name", "type", "description"],
+                      "properties": {
+                        "name": { "type": "string" },
+                        "type": { "type": "string" },
+                        "description": { "type": "string" }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "help": { "type": "string", "description": "Search syntax and ranking notes." },
+            "budget": { "$ref": "#/$defs/budget" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+
+    "search_input": {
+      "type": "object",
+      "required": ["query"],
+      "properties": {
+        "query": { "type": "string", "minLength": 1, "maxLength": 512,
+                   "description": "Terms, \"phrases\", OR, NOT, and trailing * for prefixes." },
+        "session_id": { "type": "string", "description": "Only search this session." },
+        "actor": { "type": "array", "items": { "type": "string", "enum": ["user", "assistant", "tool", "system", "harness"] } },
+        "kind": { "type": "array", "items": { "type": "string", "enum": ["message", "tool_call", "tool_result", "feedback", "note",
+                                                                        "session_start", "session_end", "compaction_marker"] } },
+        "since": { "type": "string", "description": "RFC 3339 timestamp, inclusive." },
+        "until": { "type": "string", "description": "RFC 3339 timestamp, exclusive." },
+        "include_internal": { "type": "boolean", "description": "Include Sijill's own memory-tool traffic. Default false." },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Default 10." },
+        "offset": { "type": "integer", "minimum": 0, "maximum": 1000, "description": "Default 0." }
+      },
+      "additionalProperties": false
+    },
+
+    "search_output": {
+      "oneOf": [
+        { "$ref": "#/$defs/error_result" },
+        {
+          "type": "object",
+          "required": ["hits", "query_used"],
+          "properties": {
+            "hits": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["event_id", "session_id", "seq", "ts", "actor", "kind", "snippet", "score"],
+                "properties": {
+                  "event_id": { "$ref": "#/$defs/ulid" },
+                  "session_id": { "$ref": "#/$defs/session_id" },
+                  "session_title": { "type": ["string", "null"] },
+                  "session_title_stale": { "type": ["boolean", "null"] },
+                  "seq": { "type": "integer", "minimum": 1 },
+                  "ts": { "$ref": "#/$defs/timestamp" },
+                  "actor": { "type": "string" },
+                  "kind": { "type": "string" },
+                  "name": { "type": ["string", "null"] },
+                  "snippet": { "type": "string", "description": "About 32 tokens; matches wrapped in « »." },
+                  "score": { "type": "number", "description": "Higher is better. Comparable only within one result set." }
+                },
+                "additionalProperties": false
+              }
+            },
+            "total_estimate": { "type": ["integer", "null"], "minimum": 0 },
+            "next_offset": { "type": ["integer", "null"], "minimum": 0 },
+            "query_used": { "type": "string", "description": "The query after sanitization or fallback quoting." },
+            "hint": { "type": ["string", "null"] }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+
+    "read_input": {
+      "type": "object",
+      "description": "Use exactly one mode: (1) event_ids; (2) session_id with optional around_event_id, before, after; (3) session_id with from_seq and to_seq.",
+      "properties": {
+        "event_ids": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "string" } },
+        "session_id": { "type": "string" },
+        "around_event_id": { "type": "string", "description": "Center of the window. Without it, the session's last events." },
+        "before": { "type": "integer", "minimum": 0, "maximum": 25, "description": "Events before the center. Default 5." },
+        "after": { "type": "integer", "minimum": 0, "maximum": 25, "description": "Events after the center. Default 5." },
+        "from_seq": { "type": "integer", "minimum": 1 },
+        "to_seq": { "type": "integer", "minimum": 1, "description": "Inclusive. At most 50 events per call." },
+        "max_chars_per_event": { "type": "integer", "minimum": 200, "maximum": 32768, "description": "Default 4000." },
+        "full_content": { "type": "boolean", "description": "Return the full stored blob for truncated events. Default false." }
+      },
+      "additionalProperties": false
+    },
+
+    "read_output": {
+      "oneOf": [
+        { "$ref": "#/$defs/error_result" },
+        {
+          "type": "object",
+          "required": ["events"],
+          "properties": {
+            "events": { "type": "array", "items": { "$ref": "#/$defs/event_view" } },
+            "session": { "oneOf": [ { "$ref": "#/$defs/session_ref" }, { "type": "null" } ] },
+            "has_more_before": { "type": "boolean" },
+            "has_more_after": { "type": "boolean" },
+            "missing_event_ids": { "type": "array", "items": { "type": "string" } }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+
+    "query_input": {
+      "type": "object",
+      "required": ["sql"],
+      "properties": {
+        "sql": { "type": "string", "minLength": 1, "maxLength": 8000,
+                 "description": "One SELECT (or WITH ... SELECT) over the v_* views. Use ? placeholders with params." },
+        "params": { "type": "array", "maxItems": 50, "items": { "type": ["string", "number", "boolean", "null"] } },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Default 100." }
+      },
+      "additionalProperties": false
+    },
+
+    "query_output": {
+      "oneOf": [
+        { "$ref": "#/$defs/error_result" },
+        {
+          "type": "object",
+          "required": ["columns", "rows", "row_count", "truncated", "elapsed_ms"],
+          "properties": {
+            "columns": { "type": "array", "items": { "type": "string" } },
+            "rows": { "type": "array", "items": { "type": "array" } },
+            "row_count": { "type": "integer", "minimum": 0 },
+            "truncated": { "type": "boolean", "description": "True if rows hit the limit or any cell was cut." },
+            "elapsed_ms": { "type": "number", "minimum": 0 }
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

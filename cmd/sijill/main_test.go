@@ -2,15 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"strings"
 	"testing"
 )
 
 func TestStubsNotImplemented(t *testing.T) {
-	for _, name := range []string{"serve", "describe", "search", "read", "query", "import", "redact", "project", "doctor"} {
+	for _, name := range []string{"serve", "describe", "search", "read", "query", "import", "redact", "project"} {
 		t.Run(name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			code := run([]string{name}, &stdout, &stderr)
+			code := run(context.Background(), []string{name}, &stdout, &stderr)
 			if code == exitOK {
 				t.Fatalf("exit code = 0, want non-zero")
 			}
@@ -37,7 +38,7 @@ func TestUsage(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			if code := run(tt.args, &stdout, &stderr); code != tt.wantCode {
+			if code := run(context.Background(), tt.args, &stdout, &stderr); code != tt.wantCode {
 				t.Errorf("exit code = %d, want %d", code, tt.wantCode)
 			}
 			if !strings.Contains(stdout.String(), tt.wantOut) {

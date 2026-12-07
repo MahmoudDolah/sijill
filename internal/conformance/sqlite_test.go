@@ -3,20 +3,33 @@ package conformance
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"path/filepath"
 	"testing"
 
 	_ "modernc.org/sqlite"
 
+	"github.com/MahmoudDolah/sijill/internal/sqlguard"
 	"github.com/MahmoudDolah/sijill/internal/store"
+	"github.com/MahmoudDolah/sijill/internal/tools"
 )
 
 // TestReferenceStore runs the suite against the SQLite reference store.
 func TestReferenceStore(t *testing.T) {
 	Run(t, func(t *testing.T) Backend {
+		ctx := context.Background()
+		log := slog.New(slog.DiscardHandler)
 		path := filepath.Join(t.TempDir(), "sijill.db") // a temp file, not :memory:, so WAL behaves as in production
-		s, err := store.Open(context.Background(), path, store.Options{Logger: slog.New(slog.DiscardHandler)})
+		s, err := store.Open(ctx, path, store.Options{Logger: log})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := sqlguard.Open(ctx, path, sqlguard.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tl, err := tools.New(s, g, tools.Options{Logger: log})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -24,7 +37,8 @@ func TestReferenceStore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = raw.Close(); _ = s.Close() })
-		return Backend{Store: s, DB: raw}
+		closeAll := func() error { return errors.Join(g.Close(), s.Close()) }
+		t.Cleanup(func() { _ = raw.Close(); _ = closeAll() })
+		return Backend{Store: s, DB: raw, Tools: tl, Close: closeAll}
 	})
 }

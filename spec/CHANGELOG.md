@@ -2,6 +2,9 @@
 
 ## 0.1.0-draft — 2026-12-06
 
+- §5.1: defined the `SQLITE_FUNCTION` allowlist: it must cover the functions the views call and must exclude `load_extension`, file and state-changing functions, and `randomblob`/`zeroblob`. The reference list is core scalar, aggregate, window, date/time and JSON scalar functions plus `LIKE`, `GLOB`, `->`, `->>`.
+- §6.3: search syntax now also accepts `AND` and balanced parentheses; every other operator-like token (column filters, `NEAR`, `^`, punctuation) is quoted and searched as text instead of rejected. Added filter rules: `since`/`until` are normalized RFC 3339 timestamps, and an unknown `session_id` is `not_found`.
+- §6.4: `event_ids` mode returns internal events, while window and range modes skip them; unknown ids go to `missing_event_ids`, and `not_found` is returned only when none match; an `around_event_id` outside the session is `not_found`; zero or several modes are `invalid_argument`.
 - §3.4: reworded the truncation rule. Content over 32,768 bytes becomes head (≤ 24,576 bytes) + 19-byte marker + tail (≤ 8,192 bytes), up to 32,787 bytes; the old text implied a hard 32,768-byte cap. The blob key is the SHA-256 of the scrubbed content.
 - §7.2: store-assigned fields are removed before validation; events of kind `redaction` are rejected at ingest, since only the redaction operation writes them.
 - §11.2: redaction events go to the reserved session `sijill:admin`; redaction events and already-redacted events are never targets; derived rows are invalidated in the redaction transaction (stale, values cleared; entity rows deleted) until the projector recomputes them.

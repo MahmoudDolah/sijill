@@ -3,22 +3,25 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"sort"
 )
 
 // Exit codes.
 const (
 	exitOK             = 0
+	exitFailure        = 1
 	exitUsage          = 2
 	exitNotImplemented = 3
 )
 
 type command struct {
 	summary string
-	run     func(args []string, stdout, stderr io.Writer) int
+	run     func(ctx context.Context, args []string, stdout, stderr io.Writer) int
 }
 
 // commands returns the subcommand table. It is built by a function rather
@@ -34,14 +37,14 @@ func commands() map[string]command {
 		"import":   {"Import transcripts (claude-code)", notImplemented("import")},
 		"redact":   {"Redact events by id, session or time range", notImplemented("redact")},
 		"project":  {"Run the projector once, or rebuild a projection", notImplemented("project")},
-		"doctor":   {"Check SQLite capabilities, schema version and integrity", notImplemented("doctor")},
+		"doctor":   {"Check SQLite capabilities, schema version and integrity", doctor},
 	}
 }
 
 // notImplemented returns a closure that remembers name; each stub reports
 // which subcommand was called.
-func notImplemented(name string) func([]string, io.Writer, io.Writer) int {
-	return func(_ []string, _, stderr io.Writer) int {
+func notImplemented(name string) func(context.Context, []string, io.Writer, io.Writer) int {
+	return func(_ context.Context, _ []string, _, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "sijill %s: not implemented\n", name)
 		return exitNotImplemented
 	}
@@ -49,7 +52,7 @@ func notImplemented(name string) func([]string, io.Writer, io.Writer) int {
 
 // run is main without the process-global side effects (os.Args, os.Exit),
 // so tests can call it directly.
-func run(args []string, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	cmds := commands()
 	if len(args) == 0 {
 		usage(stderr, cmds)
@@ -66,7 +69,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		usage(stderr, cmds)
 		return exitUsage
 	}
-	return c.run(args[1:], stdout, stderr)
+	return c.run(ctx, args[1:], stdout, stderr)
 }
 
 func usage(w io.Writer, cmds map[string]command) {
@@ -84,5 +87,9 @@ func usage(w io.Writer, cmds map[string]command) {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	// Cancel the context on Ctrl-C so long-running commands can stop cleanly.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code) // os.Exit skips deferred calls, so stop() runs explicitly first
 }

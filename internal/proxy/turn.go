@@ -1,0 +1,237 @@
+package proxy
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/oklog/ulid/v2"
+
+	"github.com/MahmoudDolah/sijill/internal/store"
+	"github.com/MahmoudDolah/sijill/internal/tools"
+)
+
+var validSession = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+
+// turn is one chat request on its way through the proxy.
+type turn struct {
+	s        *Server
+	r        *http.Request
+	req      map[string]json.RawMessage
+	body     []byte
+	msgs     []message
+	received time.Time
+
+	session  string
+	hashes   []string
+	matched  int
+	stored   int
+	diverged bool
+	isNew    bool
+}
+
+// identify finds or creates the session (§8.1.2).
+func (t *turn) identify() {
+	t.hashes = chainHashes("", t.msgs)
+	header := strings.TrimSpace(t.r.Header.Get(SessionHeader))
+	if header != "" && !validSession.MatchString(header) {
+		t.s.log.Warn("ignoring invalid session header", "header", SessionHeader)
+		header = ""
+	}
+	m := t.s.chains.find(t.hashes, header, minMatch(t.msgs))
+	switch {
+	case header != "":
+		t.session = header
+		if !m.known { // a session the proxy has not seen may still exist in the store (imported, say)
+			_, err := t.s.st.GetSession(t.r.Context(), header)
+			t.isNew = errors.Is(err, store.ErrNotFound)
+		}
+	case m.session != "":
+		t.session = m.session
+	default:
+		t.session = "proxy:" + ulid.Make().String() // ulid.Make is safe for concurrent use and monotonic per process
+		t.isNew = true
+	}
+	t.matched, t.stored = m.matched, m.stored
+	t.diverged = m.known && m.matched < m.stored
+}
+
+// recordRequest queues the request's new messages (§8.1.3): everything
+// after the matched prefix, behind a compaction marker on divergence.
+func (t *turn) recordRequest() {
+	var evs []pendingEvent
+	if t.isNew {
+		evs = append(evs, sessionStartEvent(t.session, t.received))
+	}
+	o := eventOpts{session: t.session, ts: t.received}
+	if t.diverged {
+		evs = append(evs, compactionEvent(t.session, t.received, t.matched, t.stored-t.matched))
+		o.attrs = map[string]any{"sijill.replayed": true}
+	}
+	for _, m := range t.msgs[t.matched:] {
+		evs = append(evs, messageEvents(m, o)...)
+	}
+	newHashes := t.hashes[t.matched:]
+	t.s.chains.set(t.session, t.matched, newHashes)
+	t.s.rec.enqueue(job{events: evs, chain: &chainWrite{session: t.session, from: t.matched, hashes: newHashes}})
+}
+
+// run sends the request upstream with memory, runs the tool loop, and
+// answers the client (§8.1.4 to §8.1.6).
+func (t *turn) run(w http.ResponseWriter) {
+	s, ctx := t.s, t.r.Context()
+	inject, collision := false, ""
+	if s.opts.InjectTools {
+		inject, collision = injectDecision(t.req, s.memory)
+		if collision != "" {
+			s.log.Warn("client tool shadows a memory tool; memory tools not injected", "tool", collision)
+		}
+	}
+
+	var rawMsgs []json.RawMessage
+	_ = json.Unmarshal(t.req["messages"], &rawMsgs) // parsed once already
+	if s.opts.InjectL0 {
+		facts, err := s.st.Facts(ctx, 100)
+		if err != nil {
+			s.log.Error("reading facts failed; forwarding without memory", "err", err)
+			s.forwardRaw(w, t.r, t.body)
+			return
+		}
+		if block := l0Block(facts, s.opts.L0MaxTokens, inject); block != "" {
+			rawMsgs = withSystemBlock(rawMsgs, t.msgs, block)
+		}
+	}
+
+	budget := tools.NewTurnBudget(s.opts.Budget)
+	toolsOn := inject
+	maxRounds := s.opts.Budget.Calls + 2
+	for round := 0; ; round++ {
+		if round >= maxRounds {
+			toolsOn = false // the model keeps calling: make it answer
+		}
+		rep, err := s.post(ctx, t.r, t.upstreamBody(rawMsgs, toolsOn))
+		if err != nil {
+			if ctx.Err() == nil {
+				s.log.Error("upstream request failed", "err", err)
+				http.Error(w, "upstream unreachable: "+err.Error(), http.StatusBadGateway)
+			}
+			return
+		}
+		var cr chatResponse
+		if rep.status != http.StatusOK || json.Unmarshal(rep.body, &cr) != nil || len(cr.Choices) == 0 {
+			writeResponse(w, rep) // upstream errors reach the client unchanged
+			return
+		}
+		am, err := parseMessage(cr.Choices[0].Message)
+		if err != nil {
+			writeResponse(w, rep)
+			return
+		}
+
+		var memCalls []toolCall
+		if toolsOn {
+			for _, c := range am.ToolCalls {
+				if s.memory[c.Function.Name] {
+					memCalls = append(memCalls, c)
+				}
+			}
+		}
+		if len(memCalls) == 0 {
+			writeResponse(w, rep)
+			t.recordResponse(am, cr.Model)
+			return
+		}
+
+		next, exhausted, err := t.runMemoryCalls(am, memCalls, cr.Model, budget)
+		if errors.Is(err, errFailOpen) {
+			s.log.Error("memory tool unavailable; forwarding without memory")
+			s.forwardRaw(w, t.r, t.body)
+			return
+		}
+		rawMsgs = append(rawMsgs, next...)
+		if exhausted {
+			toolsOn = false
+		}
+	}
+}
+
+// upstreamBody is the client's request with our messages and, when on, the
+// memory tools added to its own.
+func (t *turn) upstreamBody(msgs []json.RawMessage, toolsOn bool) []byte {
+	out := make(map[string]json.RawMessage, len(t.req)+1)
+	for k, v := range t.req {
+		out[k] = v
+	}
+	out["messages"] = mustJSON(msgs)
+	if toolsOn {
+		var all []json.RawMessage
+		_ = json.Unmarshal(t.req["tools"], &all)
+		out["tools"] = mustJSON(append(all, t.s.toolDefs...))
+	}
+	return mustJSON(out)
+}
+
+// runMemoryCalls executes the memory calls of one response (§8.1.6) and
+// returns the assistant and tool messages to append. The assistant message
+// carries only the memory calls; client calls in a mixed response are
+// dropped, and the model asks for them again after the re-query.
+func (t *turn) runMemoryCalls(am message, calls []toolCall, model string, budget tools.Budget) ([]json.RawMessage, bool, error) {
+	s, ctx := t.s, t.r.Context()
+	now := s.opts.Now()
+	o := eventOpts{session: t.session, ts: now, model: model, internal: true}
+
+	assistant := message{Role: "assistant", Content: am.Content, ToolCalls: calls}
+	evs := messageEvents(assistant, o)
+	content := am.Content
+	if len(content) == 0 {
+		content = json.RawMessage("null")
+	}
+	msgs := []json.RawMessage{mustJSON(map[string]any{"role": "assistant", "content": content, "tool_calls": calls})}
+
+	exhausted := false
+	for _, c := range calls {
+		args := strings.TrimSpace(c.args())
+		if args == "" {
+			args = "{}"
+		}
+		out := s.tools.Call(ctx, c.Function.Name, json.RawMessage(args), budget)
+		code := errorCode(out)
+		switch code {
+		case tools.CodeUnavailable, tools.CodeInternal:
+			s.rec.enqueue(job{events: evs})
+			return nil, false, errFailOpen
+		case tools.CodeBudgetExhausted:
+			exhausted = true
+		}
+		evs = append(evs, toolResultEvent(o, c.ID, c.Function.Name, string(out), code != ""))
+		msgs = append(msgs, mustJSON(map[string]any{"role": "tool", "tool_call_id": c.ID, "content": string(out)}))
+	}
+	s.rec.enqueue(job{events: evs})
+	return msgs, exhausted, nil
+}
+
+// recordResponse queues the final assistant message and adds it to the
+// session chain, so the client's next request, which repeats it, matches.
+func (t *turn) recordResponse(am message, model string) {
+	o := eventOpts{session: t.session, ts: t.s.opts.Now(), model: model}
+	tail, n := t.s.chains.tail(t.session)
+	h := chainHashes(tail, []message{am})
+	t.s.chains.set(t.session, n, h)
+	t.s.rec.enqueue(job{events: messageEvents(am, o), chain: &chainWrite{session: t.session, from: n, hashes: h}})
+}
+
+// errorCode returns a tool result's error code, or "".
+func errorCode(out json.RawMessage) string {
+	var e struct {
+		Error *struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(out, &e) == nil && e.Error != nil {
+		return e.Error.Code
+	}
+	return ""
+}

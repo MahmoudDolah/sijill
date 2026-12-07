@@ -1,0 +1,598 @@
+package proxy
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/MahmoudDolah/sijill/internal/sqlguard"
+	"github.com/MahmoudDolah/sijill/internal/store"
+	"github.com/MahmoudDolah/sijill/internal/tools"
+)
+
+// upstream is a fake model server. It answers from a script, in order,
+// and keeps every request it got.
+type upstream struct {
+	t      *testing.T
+	mu     sync.Mutex
+	script []func() (int, string)
+	reqs   []recorded
+	srv    *httptest.Server
+}
+
+type recorded struct {
+	path   string
+	header http.Header
+	body   []byte
+}
+
+func newUpstream(t *testing.T) *upstream {
+	u := &upstream{t: t}
+	u.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		u.mu.Lock()
+		u.reqs = append(u.reqs, recorded{path: r.URL.Path, header: r.Header.Clone(), body: body})
+		var next func() (int, string)
+		if len(u.script) > 0 {
+			next, u.script = u.script[0], u.script[1:]
+		}
+		u.mu.Unlock()
+		if next == nil {
+			http.Error(w, "fake upstream: script exhausted", http.StatusTeapot)
+			return
+		}
+		status, out := next()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, out)
+	}))
+	t.Cleanup(u.srv.Close)
+	return u
+}
+
+func (u *upstream) push(fs ...func() (int, string)) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.script = append(u.script, fs...)
+}
+
+func (u *upstream) requests() []recorded {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]recorded(nil), u.reqs...)
+}
+
+// fixture loads a recorded Ollama response from testdata.
+func fixture(t *testing.T, name string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("../../testdata/proxy/ollama", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// answer replies with text, in the shape of the recorded plain response.
+func answer(t *testing.T, content string) func() (int, string) {
+	return func() (int, string) {
+		m := fixture(t, "plain.json")
+		m["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["content"] = content
+		return 200, string(mustJSON(m))
+	}
+}
+
+type call struct{ id, name, args string }
+
+// calls answers with tool calls, in the shape of the recorded tool response.
+func calls(t *testing.T, cs ...call) func() (int, string) {
+	return func() (int, string) {
+		m := fixture(t, "tool.json")
+		var list []any
+		for i, c := range cs {
+			list = append(list, map[string]any{"id": c.id, "index": i, "type": "function",
+				"function": map[string]any{"name": c.name, "arguments": c.args}})
+		}
+		m["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["tool_calls"] = list
+		return 200, string(mustJSON(m))
+	}
+}
+
+type env struct {
+	t      *testing.T
+	up     *upstream
+	st     *store.Store
+	tl     *tools.Tools
+	srv    *Server
+	front  *httptest.Server
+	path   string
+	logBuf *syncBuffer
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func defaultOpts() Options {
+	return Options{InjectTools: true, InjectL0: true, L0MaxTokens: 800, Budget: tools.DefaultLimits(), QueueSize: 64}
+}
+
+func newEnv(t *testing.T, opts Options) *env {
+	t.Helper()
+	e := &env{t: t, up: newUpstream(t), path: filepath.Join(t.TempDir(), "sijill.db"), logBuf: &syncBuffer{}}
+	e.start(opts)
+	return e
+}
+
+func (e *env) start(opts Options) {
+	t := e.t
+	ctx := context.Background()
+	log := slog.New(slog.NewTextHandler(e.logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	st, err := store.Open(ctx, e.path, store.Options{Logger: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := sqlguard.Open(ctx, e.path, sqlguard.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl, err := tools.New(st, g, tools.Options{Logger: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Upstream, opts.Logger = e.up.srv.URL+"/v1", log
+	srv, err := New(ctx, st, tl, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.st, e.tl, e.srv = st, tl, srv
+	e.front = httptest.NewServer(srv.Handler())
+	t.Cleanup(func() { e.stop() })
+}
+
+func (e *env) stop() {
+	if e.front == nil {
+		return
+	}
+	e.front.Close()
+	_ = e.srv.Close(context.Background())
+	_ = e.st.Close()
+	e.front = nil
+}
+
+// chat posts a chat request and returns status and body.
+func (e *env) chat(body string, headers ...string) (int, string) {
+	e.t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, e.front.URL+"/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	if err := e.srv.Flush(context.Background()); err != nil {
+		e.t.Fatal(err)
+	}
+	return resp.StatusCode, string(out)
+}
+
+type row struct {
+	session, actor, kind, name, content string
+	internal                            bool
+	attrs                               map[string]any
+	parent                              string
+	id                                  string
+}
+
+// events returns every stored event in log order.
+func (e *env) events() []row {
+	e.t.Helper()
+	var out []row
+	// The raw table, since the store's readers hide internal events.
+	db := openRaw(e.t, e.path)
+	rows, err := db.Query(`SELECT event_id, session_id, actor, kind, coalesce(name,''), coalesce(content,''), internal,
+		coalesce(attrs,'{}'), coalesce(parent_id,'') FROM events ORDER BY id`)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r row
+		var attrs string
+		if err := rows.Scan(&r.id, &r.session, &r.actor, &r.kind, &r.name, &r.content, &r.internal, &attrs, &r.parent); err != nil {
+			e.t.Fatal(err)
+		}
+		_ = json.Unmarshal([]byte(attrs), &r.attrs)
+		out = append(out, r)
+	}
+	return out
+}
+
+func kinds(rows []row) string {
+	var out []string
+	for _, r := range rows {
+		s := r.actor + "/" + r.kind
+		if r.internal {
+			s += "*"
+		}
+		out = append(out, s)
+	}
+	return strings.Join(out, " ")
+}
+
+// sentTools returns the tool names in an upstream request.
+func sentTools(t *testing.T, r recorded) []string {
+	t.Helper()
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(r.body, &body); err != nil {
+		t.Fatal(err)
+	}
+	return toolNames(body["tools"])
+}
+
+func sentMessages(t *testing.T, r recorded) []map[string]any {
+	t.Helper()
+	var body struct {
+		Messages []map[string]any `json:"messages"`
+	}
+	if err := json.Unmarshal(r.body, &body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Messages
+}
+
+const (
+	sys   = `{"role":"system","content":"You are terse."}`
+	user1 = `{"role":"user","content":"Which price column is current?"}`
+	ansA  = `{"role":"assistant","content":"prc_v2."}`
+	user2 = `{"role":"user","content":"And the old one?"}`
+	ansB  = `{"role":"assistant","content":"prc_usd."}`
+)
+
+func req(msgs ...string) string {
+	return `{"model":"qwen3.5:latest","messages":[` + strings.Join(msgs, ",") + `]}`
+}
+
+func TestMultiTurnSession(t *testing.T) {
+	e := newEnv(t, defaultOpts())
+	e.up.push(answer(t, "prc_v2."), answer(t, "prc_usd."))
+
+	if code, body := e.chat(req(sys, user1)); code != 200 || !strings.Contains(body, "prc_v2.") {
+		t.Fatalf("turn 1: %d %s", code, body)
+	}
+	if code, _ := e.chat(req(sys, user1, ansA, user2)); code != 200 {
+		t.Fatalf("turn 2: %d", code)
+	}
+	evs := e.events()
+	if got := kinds(evs); got != "harness/session_start system/message user/message assistant/message user/message assistant/message" {
+		t.Fatalf("events: %s", got)
+	}
+	for _, r := range evs[1:] {
+		if r.session != evs[0].session {
+			t.Errorf("event in session %s, want %s", r.session, evs[0].session)
+		}
+	}
+	if !strings.HasPrefix(evs[0].session, "proxy:") {
+		t.Errorf("session id %q", evs[0].session)
+	}
+
+	// Memory tools and the L0 note went upstream, appended to the client's system message.
+	sent := e.up.requests()
+	if got := strings.Join(sentTools(t, sent[0]), ","); got != "memory_describe,memory_search,memory_read,memory_query" {
+		t.Errorf("tools sent: %s", got)
+	}
+	msgs := sentMessages(t, sent[0])
+	if c := msgs[0]["content"].(string); len(msgs) != 2 || !strings.HasPrefix(c, "You are terse.\n\n<sijill_memory>") ||
+		!strings.HasSuffix(c, "</sijill_memory>") {
+		t.Errorf("system message sent: %q", c)
+	}
+
+	// After a restart the chain is reloaded: turn 3 continues the same session.
+	e.stop()
+	e.start(defaultOpts())
+	e.up.push(answer(t, "Yes."))
+	e.chat(req(sys, user1, ansA, user2, ansB, `{"role":"user","content":"Sure?"}`))
+	evs = e.events()
+	if len(evs) != 8 || evs[7].session != evs[0].session || evs[6].content != "Sure?" {
+		t.Errorf("after restart: %s (sessions %s / %s)", kinds(evs), evs[0].session, evs[len(evs)-1].session)
+	}
+}
+
+func TestDivergence(t *testing.T) {
+	e := newEnv(t, defaultOpts())
+	e.up.push(answer(t, "prc_v2."), answer(t, "prc_usd."), answer(t, "Edited."))
+	e.chat(req(sys, user1))
+	e.chat(req(sys, user1, ansA, user2))
+	// The client edits its last question: the chain matches 3 messages of the 5 stored.
+	e.chat(req(sys, user1, ansA, `{"role":"user","content":"Edited question"}`))
+	evs := e.events()
+	tail := evs[6:]
+	if got := kinds(tail); got != "harness/compaction_marker user/message assistant/message" {
+		t.Fatalf("after divergence: %s", got)
+	}
+	if tail[1].attrs["sijill.replayed"] != true || tail[1].content != "Edited question" {
+		t.Errorf("replayed message %+v", tail[1])
+	}
+	var payload string
+	db := openRaw(t, e.path)
+	if err := db.QueryRow(`SELECT payload FROM events WHERE kind = 'compaction_marker'`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload != `{"dropped_count":2,"kept_prefix_len":3}` {
+		t.Errorf("marker payload %s", payload)
+	}
+}
+
+func TestSessionHeaderAndNewConversations(t *testing.T) {
+	e := newEnv(t, defaultOpts())
+	e.up.push(answer(t, "a"), answer(t, "b"), answer(t, "c"))
+	e.chat(req(user1), SessionHeader, "my-session")
+	e.chat(req(`{"role":"user","content":"Unrelated"}`))
+	e.chat(req(user1, `{"role":"assistant","content":"a"}`, user2), SessionHeader, "my-session")
+	evs := e.events()
+	sessions := map[string]int{}
+	for _, r := range evs {
+		sessions[r.session]++
+	}
+	if sessions["my-session"] != 5 || len(sessions) != 2 {
+		t.Errorf("sessions %v: %s", sessions, kinds(evs))
+	}
+	for _, r := range e.up.requests() {
+		if r.header.Get(SessionHeader) != "" {
+			t.Error("session header forwarded upstream")
+		}
+	}
+}
+
+func TestClientToolResultsLinked(t *testing.T) {
+	e := newEnv(t, defaultOpts())
+	weather := `{"type":"function","function":{"name":"get_weather","parameters":{"type":"object"}}}`
+	e.up.push(calls(t, call{"c1", "get_weather", `{"city":"Oslo"}`}), answer(t, "Cold."))
+	code, body := e.chat(`{"model":"m","tools":[` + weather + `],"messages":[` + user1 + `]}`)
+	if code != 200 || !strings.Contains(body, "get_weather") {
+		t.Fatalf("client call not returned: %d %s", code, body)
+	}
+	assistant := `{"role":"assistant","content":"","tool_calls":[{"id":"c1","index":0,"type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Oslo\"}"}}]}`
+	e.chat(`{"model":"m","tools":[` + weather + `],"messages":[` + user1 + `,` + assistant + `,{"role":"tool","tool_call_id":"c1","content":"-3C"}]}`)
+	evs := e.events()
+	if got := kinds(evs); got != "harness/session_start user/message assistant/tool_call tool/tool_result assistant/message" {
+		t.Fatalf("events: %s", got)
+	}
+	if evs[3].parent != evs[2].id || evs[3].name != "get_weather" || evs[3].content != "-3C" {
+		t.Errorf("tool result %+v, call id %s", evs[3], evs[2].id)
+	}
+}
+
+func TestToolInjectionRules(t *testing.T) {
+	tests := []struct {
+		name, extra string
+		want        string
+	}{
+		{"tool_choice none", `"tool_choice":"none",`, ""},
+		{"forced function", `"tools":[{"type":"function","function":{"name":"f"}}],"tool_choice":{"type":"function","function":{"name":"f"}},`, "f"},
+		{"collision", `"tools":[{"type":"function","function":{"name":"memory_search"}}],`, "memory_search"},
+		{"auto", `"tool_choice":"auto",`, "memory_describe,memory_search,memory_read,memory_query"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t, defaultOpts())
+			e.up.push(answer(t, "ok"))
+			e.chat(`{"model":"m",` + tt.extra + `"messages":[` + user1 + `]}`)
+			r := e.up.requests()[0]
+			if got := strings.Join(sentTools(t, r), ","); got != tt.want {
+				t.Errorf("tools sent %q, want %q", got, tt.want)
+			}
+			// No tools and no facts: no L0 block at all.
+			if tt.want != "memory_describe,memory_search,memory_read,memory_query" && strings.Contains(string(r.body), "sijill_memory") {
+				t.Errorf("L0 note sent without memory tools")
+			}
+		})
+	}
+	t.Run("collision is logged", func(t *testing.T) {
+		e := newEnv(t, defaultOpts())
+		e.up.push(answer(t, "ok"))
+		e.chat(`{"model":"m","tools":[{"type":"function","function":{"name":"memory_query"}}],"messages":[` + user1 + `]}`)
+		if !strings.Contains(e.logBuf.String(), "client tool shadows a memory tool") {
+			t.Error("no warning logged")
+		}
+	})
+}
+
+func TestL0Facts(t *testing.T) {
+	e := newEnv(t, defaultOpts())
+	db := openRaw(t, e.path)
+	if _, err := db.Exec(`INSERT INTO l0_facts (generation, key, value, source_event_ids, as_of_event_id, stale, updated_at) VALUES
+		((SELECT active_generation FROM projection_state WHERE projection = 'l0_facts'), 'project.current', 'sijill', '[]', 'x', 0, 't'),
+		((SELECT active_generation FROM projection_state WHERE projection = 'l0_facts'), 'a.old', 'stale value', '[]', 'x', 1, 't')`); err != nil {
+		t.Fatal(err)
+	}
+	e.up.push(answer(t, "ok"))
+	e.chat(req(user1)) // no system message: one is inserted
+	msgs := sentMessages(t, e.up.requests()[0])
+	c, _ := msgs[0]["content"].(string)
+	if msgs[0]["role"] != "system" || !strings.Contains(c, "- project.current: sijill\n- a.old: stale value (may be outdated)") {
+		t.Errorf("first message %v", msgs[0])
+	}
+	if !strings.Contains(c, "memory_") {
+		t.Error("tools note missing")
+	}
+}
+
+func TestMemoryLoop(t *testing.T) {
+	e := newEnv(t, defaultOpts())
+	e.up.push(answer(t, "prc_v2."))
+	e.chat(req(sys, user1)) // something to find
+
+	e.up.push(
+		calls(t, call{"m1", "memory_search", `{"query":"price column"}`}),
+		answer(t, "Earlier we chose prc_v2."),
+	)
+	code, body := e.chat(req(`{"role":"user","content":"What did we decide about prices?"}`))
+	if code != 200 || !strings.Contains(body, "Earlier we chose prc_v2.") || strings.Contains(body, "memory_search") {
+		t.Fatalf("client got %d %s", code, body)
+	}
+	sent := e.up.requests()
+	second := sentMessages(t, sent[2])
+	if n := len(second); n < 3 || second[n-2]["role"] != "assistant" || second[n-1]["role"] != "tool" ||
+		!strings.Contains(second[n-1]["content"].(string), "«price»") {
+		t.Fatalf("loop request messages: %v", second[max(0, len(second)-2):])
+	}
+	evs := e.events()
+	tail := evs[len(evs)-4:]
+	if got := kinds(tail); got != "user/message assistant/tool_call* tool/tool_result* assistant/message" {
+		t.Fatalf("events: %s", got)
+	}
+	if tail[2].parent != tail[1].id || tail[2].name != "memory_search" {
+		t.Errorf("internal result %+v", tail[2])
+	}
+	// Internal events stay out of the public view.
+	g, _ := sqlguard.Open(context.Background(), e.path, sqlguard.Options{})
+	defer g.Close()
+	res, err := g.Query(context.Background(), `SELECT count(*) FROM v_events WHERE kind IN ('tool_call','tool_result')`, nil, 0)
+	if err != nil || res.Rows[0][0] != int64(0) {
+		t.Errorf("v_events shows internal events: %v %v", res.Rows, err)
+	}
+}
+
+func TestMixedCallsAndBudget(t *testing.T) {
+	opts := defaultOpts()
+	opts.Budget = tools.Limits{Calls: 2, ResultTokens: 12000, Wall: 10 * time.Second}
+	e := newEnv(t, opts)
+	weather := `{"type":"function","function":{"name":"get_weather","parameters":{"type":"object"}}}`
+	e.up.push(
+		calls(t, call{"m1", "memory_describe", `{}`}, call{"c1", "get_weather", `{"city":"Oslo"}`}),
+		calls(t, call{"m2", "memory_search", `{"query":"x"}`}),
+		calls(t, call{"m3", "memory_search", `{"query":"y"}`}), // over budget
+		calls(t, call{"c2", "get_weather", `{"city":"Oslo"}`}),
+	)
+	code, body := e.chat(`{"model":"m","tools":[` + weather + `],"messages":[` + user1 + `]}`)
+	if code != 200 || !strings.Contains(body, `"c2"`) {
+		t.Fatalf("client got %d %s", code, body)
+	}
+	sent := e.up.requests()
+	if len(sent) != 4 {
+		t.Fatalf("%d upstream requests, want 4", len(sent))
+	}
+	// The mixed response's client call is not sent back; only the memory call is.
+	afterMixed := sentMessages(t, sent[1])
+	a := afterMixed[len(afterMixed)-2]
+	if tc := a["tool_calls"].([]any); len(tc) != 1 || tc[0].(map[string]any)["id"] != "m1" {
+		t.Errorf("assistant turn sent back: %v", a)
+	}
+	// The third call hit the budget; the last request has no memory tools.
+	last := sentMessages(t, sent[3])
+	if c := last[len(last)-1]["content"].(string); !strings.Contains(c, "budget_exhausted") {
+		t.Errorf("third result %q", c)
+	}
+	if got := strings.Join(sentTools(t, sent[3]), ","); got != "get_weather" {
+		t.Errorf("tools in the final request: %s", got)
+	}
+}
+
+func TestFailOpen(t *testing.T) {
+	e := newEnv(t, defaultOpts())
+	_ = e.st.Close() // the store goes away under a running proxy
+	e.up.push(answer(t, "still here"))
+	clientBody := req(sys, user1)
+	code, body := e.chat(clientBody)
+	if code != 200 || !strings.Contains(body, "still here") {
+		t.Fatalf("client got %d %s", code, body)
+	}
+	if sent := e.up.requests(); string(sent[0].body) != clientBody {
+		t.Errorf("upstream got a modified request: %s", sent[0].body)
+	}
+}
+
+func TestPassThrough(t *testing.T) {
+	e := newEnv(t, defaultOpts())
+	e.up.push(func() (int, string) { return 200, `{"object":"list","data":[{"id":"qwen3.5:latest"}]}` })
+	resp, err := http.Get(e.front.URL + "/v1/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), "qwen3.5") || e.up.requests()[0].path != "/v1/models" {
+		t.Errorf("models: %d %s", resp.StatusCode, b)
+	}
+
+	// Streaming passes through byte for byte, unrecorded (until M5).
+	e.up.push(func() (int, string) { return 200, "data: [DONE]\n\n" })
+	streamed := `{"model":"m","stream":true,"messages":[` + user1 + `]}`
+	e.chat(streamed)
+	if got := string(e.up.requests()[1].body); got != streamed {
+		t.Errorf("stream request changed: %s", got)
+	}
+
+	// Upstream errors reach the client unchanged.
+	e.up.push(func() (int, string) { return 400, `{"error":{"message":"bad model"}}` })
+	if code, body := e.chat(req(user1)); code != 400 || body != `{"error":{"message":"bad model"}}` {
+		t.Errorf("upstream error: %d %s", code, body)
+	}
+	if n := len(e.events()); n != 2 { // the failed turn's request is recorded; streaming is not
+		t.Errorf("%d events: %s", n, kinds(e.events()))
+	}
+}
+
+func TestAuthorizationNeverRecorded(t *testing.T) {
+	e := newEnv(t, defaultOpts())
+	const token = "Bearer sk-test-0123456789abcdefABCDEF"
+	e.up.push(calls(t, call{"m1", "memory_describe", `{}`}), answer(t, "ok"))
+	e.chat(req(user1), "Authorization", token)
+	for _, r := range e.up.requests() {
+		if r.header.Get("Authorization") != token {
+			t.Errorf("upstream got Authorization %q", r.header.Get("Authorization"))
+		}
+	}
+	e.stop()
+	for _, f := range []string{e.path, e.path + "-wal"} {
+		if b, err := os.ReadFile(f); err == nil && bytes.Contains(b, []byte("sk-test-0123456789")) {
+			t.Errorf("%s contains the token", filepath.Base(f))
+		}
+	}
+	if strings.Contains(e.logBuf.String(), "sk-test") {
+		t.Error("log contains the token")
+	}
+}
+
+// openRaw opens the store file directly, bypassing the store's views.
+func openRaw(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}

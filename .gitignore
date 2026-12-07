@@ -1,0 +1,22 @@
+# Build output
+/bin/
+/dist/
+
+# Test and coverage artifacts
+*.test
+*.out
+coverage.*
+
+# Local databases
+*.db
+*.db-wal
+*.db-shm
+
+# Python (eval harness, spec checks)
+__pycache__/
+.venv/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store

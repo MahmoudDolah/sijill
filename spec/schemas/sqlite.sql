@@ -221,10 +221,11 @@ CREATE TABLE l0_facts (
   PRIMARY KEY (generation, key)
 );
 
+-- strftime's %f gives SS.SSS; the appended 000 makes the six fractional digits SPEC §3.3 requires.
 INSERT INTO projection_state (projection, version, updated_at) VALUES
-  ('l1_entities',          '1', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-  ('l1_session_summaries', '1', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-  ('l0_facts',             '1', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+  ('l1_entities',          '1', strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+  ('l1_session_summaries', '1', strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+  ('l0_facts',             '1', strftime('%Y-%m-%dT%H:%M:%f000Z', 'now'));
 
 ------------------------------------------------------------------------------
 -- Proxy session chains (reference implementation detail; rebuildable from the log)

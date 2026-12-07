@@ -201,8 +201,11 @@ An implementation of `memory_query` MUST:
 - **Q3.** Reject `ATTACH`, `PRAGMA`, and any write, using the driver's authorizer or `sqlite3_stmt_readonly` plus statement inspection.
 - **Q4.** Enforce a wall-clock timeout (default 2 s) by interrupting the statement.
 - **Q5.** Cap returned rows (default 100, max 500) and cell size (default 2,000 chars, longer values cut with `…`).
+- **Q6.** Read only through the views in §5. A statement that reads any other table or view, directly or through a subquery or CTE, is rejected with `forbidden`. The views hide data on purpose (internal events, `payload`, `attrs`, blobs, projector and proxy state), and base tables are not part of the versioned contract. The mechanism is the implementation's choice (for example an authorizer, or a database role granted SELECT on the views only); the reference SQLite mechanism follows.
 
-It SHOULD restrict reads to the `v_*` views (and the tables they read through) using an authorizer callback where the driver supports one. In SQLite, the authorizer's `SQLITE_READ` callback reports the inner-most view as its last argument, so the rule is: allow `SQLITE_SELECT` and allowlisted `SQLITE_FUNCTION`; allow `SQLITE_READ` when the table or the reporting view starts with `v_`; deny everything else. (Verified against SQLite 3.53 with the reference DDL.)
+In SQLite, Q6 is enforced with an authorizer callback, which is why the reference driver must support one. The authorizer's `SQLITE_READ` callback reports the inner-most view as its last argument, so the rule is: allow `SQLITE_SELECT`, `SQLITE_RECURSIVE` and allowlisted `SQLITE_FUNCTION`; allow `SQLITE_READ` when the table or the reporting view is one of the views in §5 (exact name, not a prefix), or when the read has no schema name (a recursive CTE reading itself; stored tables always report one); deny everything else.
+
+SQLite reports a CTE's name in the same argument as a view's, so `WITH v_events AS (SELECT … FROM events) SELECT … FROM v_events` passes the authorizer while reading a base table. An implementation that enforces Q6 with the authorizer MUST therefore also reject, as `forbidden`, any statement that defines a CTE whose name starts with `v_` (case-insensitive, quoted or not). (Verified against SQLite 3.54.1 with the reference DDL; see `docs/decisions/0001-sqlite-driver.md`.)
 
 ---
 
@@ -540,7 +543,7 @@ A backend conforms to Sijill 0.1 if it passes the conformance suite, which cover
 | Truncation | Content over 32 KiB is truncated as specified and the blob is retrievable. |
 | Search | Phrase, OR, NOT and prefix queries; filters; paging; snippets; `query_used` fallback; empty-result hint; internal events excluded by default. |
 | Read | By ids, window and range; limits; redacted events shown as gaps. |
-| Query safety | Writes, ATTACH, PRAGMA and multiple statements rejected with `forbidden`; timeout enforced; row and cell caps applied. |
+| Query safety | Writes, ATTACH, PRAGMA and multiple statements rejected with `forbidden`; reads of base tables rejected with `forbidden`, including through a subquery or a CTE named like a view; recursive CTEs over the views allowed; timeout enforced; row and cell caps applied. |
 | Views | Every view and column in §5 exists with the documented meaning. |
 | Errors | Each error code produced in its documented situation. |
 | Redaction | Content gone from events, FTS and blobs; dependent derived rows invalidated. |

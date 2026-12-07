@@ -85,17 +85,23 @@ for bad in ["DELETE FROM meta", "CREATE TABLE x(a)", "INSERT INTO meta VALUES('a
 
 # authorizer: allow reads only through v_* views
 ro2 = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
-def auth(action, a1, a2, dbname, source):
-    if action == sqlite3.SQLITE_SELECT: return sqlite3.SQLITE_OK
+VIEWS = {"v_events", "v_sessions", "v_tool_calls", "v_feedback", "v_facts", "v_entities"}
+def auth(action, a1, a2, dbname, source):  # SPEC §5.1: exact view names, not a v_ prefix
+    if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_RECURSIVE): return sqlite3.SQLITE_OK
     if action == sqlite3.SQLITE_READ:
-        if (a1 or "").startswith("v_") or (source or "").startswith("v_"): return sqlite3.SQLITE_OK
+        if a1 in VIEWS or source in VIEWS: return sqlite3.SQLITE_OK
+        if not dbname: return sqlite3.SQLITE_OK  # recursive CTE reading itself
         return sqlite3.SQLITE_DENY
     if action == sqlite3.SQLITE_FUNCTION: return sqlite3.SQLITE_OK
     return sqlite3.SQLITE_DENY
 ro2.set_authorizer(auth)
 print("  authorizer, view read:", ro2.execute("SELECT count(*) FROM v_events").fetchone())
 print("  authorizer, view with subquery:", ro2.execute("SELECT count(*) FROM v_sessions").fetchone())
-for bad in ["SELECT * FROM events", "SELECT * FROM meta", "PRAGMA table_info(events)", "ATTACH 'x.db' AS x"]:
+print("  authorizer, recursive CTE:", ro2.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3) SELECT count(*) FROM n").fetchone())
+# A CTE named exactly like a view still passes the authorizer (SQLite reports CTE names as the view);
+# §5.1 requires a separate statement check for that case, so it is not tested here.
+for bad in ["SELECT * FROM events", "SELECT * FROM meta", "WITH v_x AS (SELECT * FROM events) SELECT * FROM v_x",
+            "PRAGMA table_info(events)", "ATTACH 'x.db' AS x"]:
     try:
         ro2.execute(bad).fetchall(); raise SystemExit("FAIL authorizer allowed " + bad)
     except sqlite3.Error as e:

@@ -20,3 +20,9 @@ Status: specification draft 0.1, implementation not started.
 | [`spec/checks/`](spec/checks) | Python checks: `python3 spec/checks/test_ddl.py spec/schemas/sqlite.sql` and `python3 spec/checks/check_spec.py .` (needs `jsonschema`) |
 
 Inspired by Hatchery's "The bitter lesson for agent memory" (Dec 2026).
+
+## License
+
+Apache-2.0. See [`LICENSE`](LICENSE).
+
+SPDX-License-Identifier: Apache-2.0

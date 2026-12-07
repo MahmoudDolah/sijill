@@ -23,11 +23,11 @@ Work top to bottom. Each milestone ends with its acceptance criteria passing in 
 
 ## M2 — Tools and CLI
 
-- [ ] `internal/sqlguard`: read-only connection, single statement, authorizer restricted to `v_*` views, 2 s timeout, row and cell caps (§5.1).
-- [ ] `internal/search`: query sanitizer with fallback quoting and `query_used`, bm25 weights, snippets with « », filters, paging, empty-result hint (§6.3).
-- [ ] The four tools with input validation from `tools.schema.json`, error codes (§6.6), staleness fields.
-- [ ] CLI `describe`, `search`, `read`, `query` (JSON and human output) using the same code paths.
-- [ ] Conformance tests: search, read, query safety, views, errors.
+- [x] `internal/sqlguard`: read-only connection, single statement, authorizer restricted to `v_*` views, 2 s timeout, row and cell caps (§5.1).
+- [x] `internal/search`: query sanitizer with fallback quoting and `query_used`, bm25 weights, snippets with « », filters, paging, empty-result hint (§6.3).
+- [x] The four tools with input validation from `tools.schema.json`, error codes (§6.6), staleness fields.
+- [x] CLI `describe`, `search`, `read`, `query` (JSON and human output) using the same code paths.
+- [x] Conformance tests: search, read, query safety, views, errors.
 
 **Done when:** the conformance suite for §13 (minus staleness) passes, and `sijill search` works on a fixture store.
 

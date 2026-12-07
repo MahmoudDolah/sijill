@@ -40,7 +40,7 @@ func commands() map[string]command {
 		"search":   {"Full-text search over events (memory_search)", tool("search")},
 		"read":     {"Read events by id, window or range (memory_read)", tool("read")},
 		"query":    {"Run one read-only SQL SELECT against the views (memory_query)", tool("query")},
-		"import":   {"Import transcripts (claude-code)", notImplemented("import")},
+		"import":   {"Import transcripts (claude-code)", importCmd},
 		"redact":   {"Redact events by id, session or time range", notImplemented("redact")},
 		"project":  {"Run the projector once, or rebuild a projection", notImplemented("project")},
 		"doctor":   {"Check SQLite capabilities, schema version and integrity", doctor},

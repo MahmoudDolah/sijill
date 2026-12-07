@@ -1,15 +1,18 @@
 // Package conformance is the Sijill store conformance suite (SPEC §13). Run
 // it from a test with a Backend constructor; sqlite_test.go runs it against
 // the reference store. M1 covers event schema, immutability, ordering,
-// idempotency, truncation and redaction.
+// idempotency, truncation and redaction; M2 adds search, read, query safety,
+// views and errors, exercised through the tool layer.
 package conformance
 
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"testing"
 
 	"github.com/MahmoudDolah/sijill/internal/store"
+	"github.com/MahmoudDolah/sijill/internal/tools"
 )
 
 // Store is the store interface the suite exercises.
@@ -28,9 +31,19 @@ type Store interface {
 type Backend struct {
 	Store Store
 	DB    *sql.DB
+	// Tools runs the four memory tools over Store (SPEC §6).
+	Tools Caller
+	// Close shuts the store down, so the errors area can check `unavailable`.
+	Close func() error
 }
 
-// Run runs every M1 conformance area. newBackend must return a fresh, empty
+// Caller runs one memory tool call and returns its JSON result;
+// *tools.Tools implements it.
+type Caller interface {
+	Call(ctx context.Context, name string, input json.RawMessage, budget tools.Budget) json.RawMessage
+}
+
+// Run runs every conformance area implemented so far. newBackend must return a fresh, empty
 // store for each call.
 func Run(t *testing.T, newBackend func(t *testing.T) Backend) {
 	t.Run("event_schema", func(t *testing.T) { testEventSchema(t, newBackend) })
@@ -39,4 +52,9 @@ func Run(t *testing.T, newBackend func(t *testing.T) Backend) {
 	t.Run("idempotency", func(t *testing.T) { testIdempotency(t, newBackend(t)) })
 	t.Run("truncation", func(t *testing.T) { testTruncation(t, newBackend(t)) })
 	t.Run("redaction", func(t *testing.T) { testRedaction(t, newBackend) })
+	t.Run("search", func(t *testing.T) { testSearch(t, newBackend(t)) })
+	t.Run("read", func(t *testing.T) { testRead(t, newBackend(t)) })
+	t.Run("query_safety", func(t *testing.T) { testQuerySafety(t, newBackend(t)) })
+	t.Run("views", func(t *testing.T) { testViews(t, newBackend(t)) })
+	t.Run("errors", func(t *testing.T) { testErrors(t, newBackend) })
 }

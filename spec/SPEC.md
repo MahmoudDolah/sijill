@@ -205,6 +205,8 @@ An implementation of `memory_query` MUST:
 
 In SQLite, Q6 is enforced with an authorizer callback, which is why the reference driver must support one. The authorizer's `SQLITE_READ` callback reports the inner-most view as its last argument, so the rule is: allow `SQLITE_SELECT`, `SQLITE_RECURSIVE` and allowlisted `SQLITE_FUNCTION`; allow `SQLITE_READ` when the table or the reporting view is one of the views in §5 (exact name, not a prefix), or when the read has no schema name (a recursive CTE reading itself; stored tables always report one); deny everything else.
 
+The function allowlist MUST include the functions the views themselves call (SQLite authorizes a view's body when the view is used) and MUST NOT include `load_extension`, functions that read files or change state, or functions that build large values from a small input (`randomblob`, `zeroblob`). The reference allowlist is SQLite's core scalar, aggregate, window, date/time and JSON scalar functions, plus the `LIKE`, `GLOB`, `->` and `->>` operators, which SQLite authorizes as functions.
+
 SQLite reports a CTE's name in the same argument as a view's, so `WITH v_events AS (SELECT … FROM events) SELECT … FROM v_events` passes the authorizer while reading a base table. An implementation that enforces Q6 with the authorizer MUST therefore also reject, as `forbidden`, any statement that defines a CTE whose name starts with `v_` (case-insensitive, quoted or not). (Verified against SQLite 3.54.1 with the reference DDL; see `docs/decisions/0001-sqlite-driver.md`.)
 
 ---
@@ -243,7 +245,8 @@ Input: `query` (required), optional filters `session_id`, `actor[]`, `kind[]`, `
 
 Behavior:
 
-- **Query syntax.** Accept bare terms, `"phrases"`, `OR`, `NOT`, and trailing `*`. Reject column filters and other FTS5 operators. If the sanitized query fails to parse, retry once with every token quoted, and report the query actually used in `query_used`.
+- **Query syntax.** Accept bare terms, `"phrases"`, `OR`, `AND`, `NOT` (uppercase, as in FTS5), balanced parentheses, and a trailing `*` on a term or phrase. Every other token, including column filters (`content:foo`), `NEAR(…)`, `^` and terms with punctuation (`prc-usd`, `a.b`), is treated as literal text by quoting it, never as an FTS5 operator and never as an error. If the sanitized query still fails to parse (for example a leading `NOT`, a dangling `OR` or unbalanced parentheses), retry once with every token quoted. Always report the query actually run in `query_used`.
+- **Filters.** `since` and `until` are RFC 3339 timestamps, normalized as in §3.3; an unparsable value is `invalid_argument`. A `session_id` that names no session is `not_found`.
 - **Ranking.** `bm25` with `content` weighted 1.0 and `name` weighted 2.0, ties broken by newer `ts`. Implementations MAY use other ranking and MUST report it in `memory_describe.help`.
 - **Snippets.** Each hit carries a snippet of about 32 tokens around the match, with matches wrapped in `«` `»`.
 - **Empty results.** Return `hits: []` and a `hint` suggesting broader terms, `OR` alternatives or prefixes.
@@ -260,6 +263,8 @@ Input is exactly one of:
 Optional: `max_chars_per_event` (default 4,000, max 32,768), `full_content` (default false; when true and a blob exists, return the blob, still capped by `max_chars_per_event`).
 
 Redacted events are returned with `content: null` and `redacted: true` so the model can see a gap exists.
+
+Internal events (§8.1.6) are returned in `event_ids` mode, since `memory_search` with `include_internal` can surface their ids, and skipped in window and range modes, so a window counts only public events. Without `around_event_id`, a window is the session's last `before + 1 + after` public events (11 by default). In `event_ids` mode, ids that match no event are listed in `missing_event_ids`; the call fails with `not_found` only when none match. In window mode, an `around_event_id` that is unknown or belongs to another session is `not_found`. More than one mode, or none, is `invalid_argument`.
 
 ### 6.5 memory_query
 

@@ -1,8 +1,7 @@
 // Package proxy is the OpenAI-compatible proxy of SPEC §8.1: it forwards
 // chat requests to an upstream model server, records the conversation,
 // injects the memory tools and L0 facts, and runs the memory tool loop.
-// Streaming (§8.1.7) arrives in M5; until then streamed requests pass
-// through untouched.
+// Streamed requests (§8.1.7) get the same memory, in one client stream.
 package proxy
 
 import (
@@ -17,7 +16,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/MahmoudDolah/sijill/internal/store"
@@ -73,7 +71,6 @@ type Server struct {
 	rec      *recorder
 	log      *slog.Logger
 	pass     *httputil.ReverseProxy
-	streamed atomic.Bool // whether the "streaming passes through" notice was logged
 }
 
 // New builds a Server and loads persisted session chains. st and tl may
@@ -175,12 +172,11 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var stream bool
+	var n int
 	_ = json.Unmarshal(req["stream"], &stream)
-	if stream {
-		if !s.streamed.Swap(true) {
-			s.log.Info("streaming chat requests pass through without memory until streaming support lands (M5)")
-		}
-		s.forwardRaw(w, r, body)
+	_ = json.Unmarshal(req["n"], &n)
+	if stream && n > 1 {
+		s.forwardRaw(w, r, body) // several streamed choices: forwarded unrecorded (§8.1.7 rule 9)
 		return
 	}
 	msgs, err := parseMessages(req["messages"])
@@ -192,11 +188,15 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	t := &turn{s: s, r: r, req: req, body: body, msgs: msgs, received: received}
 	t.identify()
 	t.recordRequest()
+	if stream {
+		t.runStream(w)
+		return
+	}
 	t.run(w)
 }
 
 // forwardRaw sends the client's bytes upstream unchanged and copies the
-// response back (fail open; also streaming in M4).
+// response back (fail open).
 func (s *Server) forwardRaw(w http.ResponseWriter, r *http.Request, body []byte) {
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
@@ -213,10 +213,25 @@ type reply struct {
 // post sends a chat request upstream with the client's headers and returns
 // the response with its body read.
 func (s *Server) post(ctx context.Context, in *http.Request, body []byte) (reply, error) {
+	resp, err := s.open(ctx, in, body)
+	if err != nil {
+		return reply{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	if err != nil {
+		return reply{}, err
+	}
+	return reply{status: resp.StatusCode, header: resp.Header, body: data}, nil
+}
+
+// open sends a chat request upstream with the client's headers. The caller
+// reads and closes the body.
+func (s *Server) open(ctx context.Context, in *http.Request, body []byte) (*http.Response, error) {
 	// The host is the configured upstream; only the path comes from the client.
 	out, err := http.NewRequestWithContext(ctx, http.MethodPost, s.upstreamURL(in.URL).String(), bytes.NewReader(body)) //nolint:gosec // G704: fixed upstream host
 	if err != nil {
-		return reply{}, err
+		return nil, err
 	}
 	for k, v := range in.Header {
 		switch http.CanonicalHeaderKey(k) {
@@ -227,16 +242,7 @@ func (s *Server) post(ctx context.Context, in *http.Request, body []byte) (reply
 		out.Header[k] = v // Authorization passes upstream unchanged and is never logged or recorded
 	}
 	out.Header.Set("Content-Type", "application/json")
-	resp, err := s.opts.Client.Do(out) //nolint:gosec // G704: fixed upstream host
-	if err != nil {
-		return reply{}, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
-	if err != nil {
-		return reply{}, err
-	}
-	return reply{status: resp.StatusCode, header: resp.Header, body: data}, nil
+	return s.opts.Client.Do(out) //nolint:gosec // G704: fixed upstream host
 }
 
 func writeResponse(w http.ResponseWriter, rep reply) {

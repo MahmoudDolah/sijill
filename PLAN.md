@@ -53,8 +53,8 @@ Work top to bottom. Each milestone ends with its acceptance criteria passing in 
 
 ## M5 — Proxy streaming
 
-- [ ] Forward text deltas immediately, buffer tool-call deltas, run the loop, continue in the same client stream with consistent ids and indexes, single `[DONE]` (§8.1.7).
-- [ ] Recorded SSE fixtures from at least two runtimes (for example llama.cpp server and Ollama) to catch format differences.
+- [x] Forward text deltas immediately, buffer tool-call deltas, run the loop, continue in the same client stream with consistent ids and indexes, single `[DONE]` (§8.1.7).
+- [x] Recorded SSE fixtures from at least two runtimes (for example llama.cpp server and Ollama) to catch format differences.
 
 **Done when:** a streaming client (for example an OpenAI SDK script) gets one well-formed stream across a memory loop.
 

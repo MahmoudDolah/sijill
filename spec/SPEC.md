@@ -472,7 +472,7 @@ Deterministic projections read only public, unredacted events (`internal = 0`, `
 | `error` | A name ending in `Error` or `Exception` after at least one more character (`TypeError`, `java.lang.NullPointerException`; dotted prefixes kept), or one of the errno names `EACCES EADDRINUSE ECONNREFUSED ECONNRESET EEXIST EISDIR ENOENT ENOTDIR EPERM EPIPE ETIMEDOUT`. |
 | `git_ref` | A commit SHA: 7 to 40 lowercase hex characters with at least one digit and one letter, not touching other letters, digits or `-` (so UUID parts and longer hex runs do not count). A branch: the name argument of `git checkout [-b\|-B]`, `git switch [-c\|-C]`, `git branch`, `git merge`, `git rebase` and `git push [-u\|--set-upstream] <remote>` in a tool call's command, or the name after `On branch ` in a tool result. Names match `[A-Za-z0-9._/-]+`, do not start with `-`, and are not `HEAD`. |
 | `tool` | The `name` of a `tool_call` event. |
-| `command` | For a `tool_call` whose arguments object has a string `command` or `cmd`: its first word, after skipping `NAME=value` assignments and the wrappers `sudo`, `env`, `time` and `nohup`, reduced to its base name (`/usr/bin/git` → `git`). It must match `[A-Za-z0-9._+-]{1,64}`. |
+| `command` | For a `tool_call` whose arguments object has a string `command` or `cmd`: its first word, after skipping `NAME=value` assignments and the wrappers `sudo`, `env`, `time` and `nohup`, reduced to its base name (`/usr/bin/git` → `git`). It must match `[A-Za-z0-9._+-]{1,64}`; the shell keywords `for`, `while`, `until`, `if`, `case` and `select` yield none. |
 
 An event yields at most 100 entities; duplicates within an event count once.
 

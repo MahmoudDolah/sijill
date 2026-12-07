@@ -60,11 +60,11 @@ Work top to bottom. Each milestone ends with its acceptance criteria passing in 
 
 ## M6 — Projector (deterministic)
 
-- [ ] Watermarks, generations, blue/green rebuild, `sijill project [--rebuild]` (§9.2, §9.3).
-- [ ] `l1_entities` extractors (§9.1) with tests per entity type.
-- [ ] `l0_facts` from `note` events and the current-project rule.
-- [ ] Staleness and redaction invalidation via `provenance` (§9.5); staleness conformance tests.
-- [ ] Session titles shown in search hits and `memory_describe`.
+- [x] Watermarks, generations, blue/green rebuild, `sijill project [--rebuild]` (§9.2, §9.3).
+- [x] `l1_entities` extractors (§9.1) with tests per entity type.
+- [x] `l0_facts` from `note` events and the current-project rule.
+- [x] Staleness and redaction invalidation via `provenance` (§9.5); staleness conformance tests.
+- [x] Session titles shown in search hits and `memory_describe`.
 
 **Done when:** staleness conformance passes, and a rebuild with a bumped version swaps generations with no read seeing a partial state.
 

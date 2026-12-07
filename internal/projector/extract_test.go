@@ -57,6 +57,7 @@ func TestExtractPerType(t *testing.T) {
 		{"tool name", Source{Kind: "tool_call", Name: "Read", Args: map[string]any{"file_path": "/a/b.go"}}, TypeTool, []string{"Read"}},
 		{"command first word", Source{Kind: "tool_call", Name: "Bash", Args: map[string]any{"command": "FOO=1 sudo -E /usr/bin/make test"}}, TypeCommand, []string{"make"}},
 		{"cmd key", Source{Kind: "tool_call", Name: "bash", Args: map[string]any{"cmd": "psql -c '\\d items'"}}, TypeCommand, []string{"psql"}},
+		{"shell keyword", Source{Kind: "tool_call", Name: "Bash", Args: map[string]any{"command": "for f in *.go; do gofmt -l $f; done"}}, TypeCommand, nil},
 		{"no command on a message", Source{Kind: "message", Content: "run make test"}, TypeCommand, nil},
 	}
 	for _, tt := range tests {

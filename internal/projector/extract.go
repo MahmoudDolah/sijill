@@ -185,6 +185,9 @@ func commandOf(args map[string]any) string {
 
 var wrappers = map[string]bool{"sudo": true, "env": true, "time": true, "nohup": true}
 
+// shellKeywords start compound commands; they name no program.
+var shellKeywords = map[string]bool{"for": true, "while": true, "until": true, "if": true, "case": true, "select": true}
+
 // firstWord is the program a command runs (§9.1.1 command rule).
 func firstWord(cmd string) string {
 	fields := strings.Fields(cmd)
@@ -201,7 +204,7 @@ func firstWord(cmd string) string {
 			continue // a wrapper's own flags
 		}
 		w := path.Base(f)
-		if cmdRe.MatchString(w) {
+		if cmdRe.MatchString(w) && !shellKeywords[w] {
 			return w
 		}
 		return ""

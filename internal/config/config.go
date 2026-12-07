@@ -1,0 +1,195 @@
+// Package config loads sijill.yaml (SPEC §12). Every key can be overridden
+// by an environment variable named SIJILL_ plus the key path in upper case,
+// joined by underscores: proxy.listen is SIJILL_PROXY_LISTEN, and
+// proxy.budget.max_calls is SIJILL_PROXY_BUDGET_MAX_CALLS.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Config mirrors sijill.yaml.
+type Config struct {
+	Store     Store     `yaml:"store"`
+	Proxy     Proxy     `yaml:"proxy"`
+	Admin     Admin     `yaml:"admin"`
+	Projector Projector `yaml:"projector"`
+	Scrub     Scrub     `yaml:"scrub"`
+	Telemetry Telemetry `yaml:"telemetry"`
+}
+
+// Store is the store section.
+type Store struct {
+	Path string `yaml:"path"`
+}
+
+// Proxy is the proxy section (SPEC §8.1).
+type Proxy struct {
+	Listen      string `yaml:"listen"`
+	Upstream    string `yaml:"upstream"`
+	InjectTools bool   `yaml:"inject_tools"`
+	InjectL0    bool   `yaml:"inject_l0"`
+	L0MaxTokens int    `yaml:"l0_max_tokens"`
+	Budget      Budget `yaml:"budget"`
+	// QueueSize bounds the async write queue (§8.1.3). Not in the §12
+	// example; an implementation detail with a default.
+	QueueSize int `yaml:"queue_size"`
+}
+
+// Budget holds the per-turn memory limits (SPEC §6.8).
+type Budget struct {
+	MaxCalls        int     `yaml:"max_calls"`
+	MaxResultTokens int     `yaml:"max_result_tokens"`
+	MaxSeconds      float64 `yaml:"max_seconds"`
+}
+
+// Admin is the admin API section (SPEC §7.1).
+type Admin struct {
+	Listen string `yaml:"listen"`
+}
+
+// Projector is the projector section (SPEC §9).
+type Projector struct {
+	Enabled   bool      `yaml:"enabled"`
+	Summaries Summaries `yaml:"summaries"`
+}
+
+// Summaries configures model-derived summaries (SPEC §9.4).
+type Summaries struct {
+	Enabled     bool   `yaml:"enabled"`
+	Endpoint    string `yaml:"endpoint"`
+	Model       string `yaml:"model"`
+	IdleMinutes int    `yaml:"idle_minutes"`
+}
+
+// Scrub adds secret patterns to the defaults (SPEC §11.1).
+type Scrub struct {
+	ExtraPatterns []string `yaml:"extra_patterns"`
+}
+
+// Telemetry configures OpenTelemetry export (SPEC §10).
+type Telemetry struct {
+	OTLPEndpoint string `yaml:"otlp_endpoint"`
+}
+
+// Default returns the §12 defaults. home is the user's home directory.
+func Default(home string) Config {
+	return Config{
+		Store: Store{Path: filepath.Join(home, ".local", "share", "sijill", "sijill.db")},
+		Proxy: Proxy{
+			Listen: "127.0.0.1:8787", Upstream: "http://127.0.0.1:8080/v1",
+			InjectTools: true, InjectL0: true, L0MaxTokens: 800,
+			Budget:    Budget{MaxCalls: 8, MaxResultTokens: 12000, MaxSeconds: 10},
+			QueueSize: 1024,
+		},
+		Admin:     Admin{Listen: "127.0.0.1:8788"},
+		Projector: Projector{Enabled: true, Summaries: Summaries{Endpoint: "http://127.0.0.1:8080/v1", IdleMinutes: 15}},
+	}
+}
+
+// Load reads the config file at path over the defaults, then applies
+// SIJILL_* overrides from getenv. A missing file is an error only when
+// required is true (the user named it). Unknown keys are errors, so a typo
+// does not silently fall back to a default.
+func Load(path string, required bool, home string, getenv func(string) string) (Config, error) {
+	cfg := Default(home)
+	raw, err := os.ReadFile(path) //nolint:gosec // G304: the config path is the user's choice
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && !required:
+	case err != nil:
+		return Config{}, err
+	default:
+		dec := yaml.NewDecoder(bytes.NewReader(raw))
+		dec.KnownFields(true)
+		if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) { // an empty file decodes to EOF
+			return Config{}, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	if err := applyEnv(reflect.ValueOf(&cfg).Elem(), "SIJILL", getenv); err != nil {
+		return Config{}, err
+	}
+	cfg.Store.Path = expandHome(cfg.Store.Path, home)
+	return cfg, cfg.validate()
+}
+
+// applyEnv walks the struct by its yaml tags and sets any field whose
+// environment variable is non-empty. Reflection keeps the variable names in
+// step with the YAML keys without a hand-written table.
+func applyEnv(v reflect.Value, prefix string, getenv func(string) string) error {
+	t := v.Type()
+	for i := range t.NumField() { // range over an int (Go 1.22+)
+		f, fv := t.Field(i), v.Field(i)
+		name := prefix + "_" + strings.ToUpper(strings.Split(f.Tag.Get("yaml"), ",")[0])
+		if f.Type.Kind() == reflect.Struct {
+			if err := applyEnv(fv, name, getenv); err != nil {
+				return err
+			}
+			continue
+		}
+		val := getenv(name)
+		if val == "" {
+			continue
+		}
+		var err error
+		switch f.Type.Kind() {
+		case reflect.String:
+			fv.SetString(val)
+		case reflect.Bool:
+			var b bool
+			b, err = strconv.ParseBool(val)
+			fv.SetBool(b)
+		case reflect.Int:
+			var n int64
+			n, err = strconv.ParseInt(val, 10, 64)
+			fv.SetInt(n)
+		case reflect.Float64:
+			var x float64
+			x, err = strconv.ParseFloat(val, 64)
+			fv.SetFloat(x)
+		case reflect.Slice: // []string: comma-separated
+			fv.Set(reflect.ValueOf(strings.Split(val, ",")))
+		}
+		if err != nil {
+			return fmt.Errorf("%s=%q: %w", name, val, err)
+		}
+	}
+	return nil
+}
+
+func expandHome(p, home string) string {
+	if p == "~" {
+		return home
+	}
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		return filepath.Join(home, rest)
+	}
+	return p
+}
+
+func (c Config) validate() error {
+	var errs []error
+	if c.Store.Path == "" {
+		errs = append(errs, errors.New("store.path is empty"))
+	}
+	if c.Proxy.Listen == "" || c.Proxy.Upstream == "" {
+		errs = append(errs, errors.New("proxy.listen and proxy.upstream are required"))
+	}
+	if c.Proxy.L0MaxTokens < 0 || c.Proxy.QueueSize < 1 {
+		errs = append(errs, errors.New("proxy.l0_max_tokens must be >= 0 and proxy.queue_size >= 1"))
+	}
+	if b := c.Proxy.Budget; b.MaxCalls < 0 || b.MaxResultTokens < 0 || b.MaxSeconds < 0 {
+		errs = append(errs, errors.New("proxy.budget values must be >= 0"))
+	}
+	return errors.Join(errs...)
+}

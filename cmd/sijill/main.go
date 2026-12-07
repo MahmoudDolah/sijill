@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"syscall"
 )
 
 // Exit codes.
@@ -35,7 +36,7 @@ func commands() map[string]command {
 		}
 	}
 	return map[string]command{
-		"serve":    {"Run the OpenAI-compatible proxy and admin API", notImplemented("serve")},
+		"serve":    {"Run the OpenAI-compatible proxy and admin API", serveCmd},
 		"describe": {"Overview of the memory store (memory_describe)", tool("describe")},
 		"search":   {"Full-text search over events (memory_search)", tool("search")},
 		"read":     {"Read events by id, window or range (memory_read)", tool("read")},
@@ -93,8 +94,8 @@ func usage(w io.Writer, cmds map[string]command) {
 }
 
 func main() {
-	// Cancel the context on Ctrl-C so long-running commands can stop cleanly.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// Cancel the context on Ctrl-C or SIGTERM so long-running commands can stop cleanly.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code) // os.Exit skips deferred calls, so stop() runs explicitly first

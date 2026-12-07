@@ -1,0 +1,22 @@
+{
+    "id": "chatcmpl-260",
+    "object": "chat.completion",
+    "created": 1796661163,
+    "model": "qwen3.5:latest",
+    "system_fingerprint": "fp_ollama",
+    "choices": [
+        {
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": "hello"
+            },
+            "finish_reason": "stop"
+        }
+    ],
+    "usage": {
+        "prompt_tokens": 17,
+        "completion_tokens": 2,
+        "total_tokens": 19
+    }
+}

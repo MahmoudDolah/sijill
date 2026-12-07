@@ -8,7 +8,7 @@ import (
 )
 
 func TestStubsNotImplemented(t *testing.T) {
-	for _, name := range []string{"serve", "redact", "project"} {
+	for _, name := range []string{"redact", "project"} {
 		t.Run(name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			code := run(context.Background(), []string{name}, &stdout, &stderr)

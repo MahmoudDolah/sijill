@@ -2,6 +2,10 @@
 
 ## 0.1.0-draft — 2026-12-06
 
+- §8.1.2: defined the reference message normalization for session hash chains, that chains hash the client's messages before injection and include the returned assistant message, and that the most recently active session wins a tied prefix.
+- §8.1.3: defined the divergence marker's counts and the chain replacement, and the `ts` of recorded request and response messages.
+- §8.1.5: the memory-tools note appears only when tools were injected; nothing is added when there are no facts and no tools.
+- §8.1.6: the appended assistant turn carries only the memory calls of a mixed response; after budget exhaustion the next upstream request has no memory tools.
 - §5.1: defined the `SQLITE_FUNCTION` allowlist: it must cover the functions the views call and must exclude `load_extension`, file and state-changing functions, and `randomblob`/`zeroblob`. The reference list is core scalar, aggregate, window, date/time and JSON scalar functions plus `LIKE`, `GLOB`, `->`, `->>`.
 - §6.3: search syntax now also accepts `AND` and balanced parentheses; every other operator-like token (column filters, `NEAR`, `^`, punctuation) is quoted and searched as text instead of rejected. Added filter rules: `since`/`until` are normalized RFC 3339 timestamps, and an unknown `session_id` is `not_found`.
 - §6.4: `event_ids` mode returns internal events, while window and range modes skip them; unknown ids go to `missing_event_ids`, and `not_found` is returned only when none match; an `around_event_id` outside the session is `not_found`; zero or several modes are `invalid_argument`; a window without `around_event_id` is the last `before + 1 + after` public events.

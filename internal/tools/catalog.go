@@ -43,9 +43,10 @@ func Catalog() []View {
 			{"client", "TEXT", "Client that recorded the session, when known."},
 			{"model", "TEXT", "Most recent model seen in the session."},
 			{"project", "TEXT", "Project from the session_start event, when known."},
-			{"title", "TEXT", "Short title from the projector; NULL until summarized."},
+			{"title", "TEXT", "The summary's title, else the first user message, shortened; NULL until projected."},
 			{"summary", "TEXT", "Summary from the projector; NULL until summarized."},
-			{"summary_stale", "INTEGER", "1 if newer events or a redaction postdate the title and summary; NULL when there is none."},
+			{"summary_stale", "INTEGER", "1 if newer events or a redaction postdate the summary; NULL when there is none."},
+			{"title_stale", "INTEGER", "1 if the title may be out of date (newer events behind a summary title, or a redaction); NULL when there is no title."},
 		}},
 		{"v_tool_calls", "Tool calls joined to their results.", []Column{
 			{"call_event_id", "TEXT", "The tool_call event."},

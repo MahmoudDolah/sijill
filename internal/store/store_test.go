@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -27,7 +28,7 @@ func TestOpenAppliesPragmasAndMigrations(t *testing.T) {
 	s, path := openTemp(t, Options{})
 
 	for pragma, want := range map[string]string{
-		"journal_mode": "wal", "foreign_keys": "1", "secure_delete": "1", "busy_timeout": "5000", "user_version": "1",
+		"journal_mode": "wal", "foreign_keys": "1", "secure_delete": "1", "busy_timeout": "5000", "user_version": fmt.Sprint(len(migrations())),
 	} {
 		var got string
 		if err := s.writer.QueryRowContext(ctx, "PRAGMA "+pragma).Scan(&got); err != nil {
@@ -94,7 +95,7 @@ func TestCheckHealthy(t *testing.T) {
 	if !r.Healthy() {
 		t.Fatalf("fresh store unhealthy: %v", r.Problems)
 	}
-	if len(r.Projections) != 3 || r.SchemaVersion != SchemaVersion || r.StoreID == "" {
+	if len(r.Projections) != 4 || r.SchemaVersion != SchemaVersion || r.StoreID == "" {
 		t.Errorf("report = %+v", r)
 	}
 }

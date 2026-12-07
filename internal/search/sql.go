@@ -65,7 +65,7 @@ func HitsSQL(match string, f Filters, limit, offset int) (string, []any) {
 	q := `SELECT e.event_id, e.session_id, e.seq, e.ts, e.actor, e.kind, e.name,
 	        snippet(events_fts, -1, '«', '»', '…', 32),
 	        -bm25(events_fts, 1.0, 2.0) AS score,
-	        vs.title, vs.summary_stale` + from + `
+	        vs.title, vs.title_stale` + from + `
 	      LEFT JOIN v_sessions vs ON vs.session_id = e.session_id` + w + `
 	      ORDER BY score DESC, e.ts DESC, e.id DESC
 	      LIMIT ? OFFSET ?`

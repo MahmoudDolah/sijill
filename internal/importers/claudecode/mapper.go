@@ -14,6 +14,8 @@
 //	assistant, thinking block     skipped, counted
 //	system, compact_boundary      compaction_marker
 //	system, other subtypes        skipped, counted
+//	attachment, queued_command    message (actor user): a prompt typed while the model worked
+//	attachment, other types       skipped, counted (reminders, tool lists, snapshots)
 //	summary, file-history-snapshot and other known bookkeeping records: skipped, counted
 //	anything else                 skipped with a warning
 //
@@ -59,11 +61,19 @@ type record struct {
 	IsMeta           bool            `json:"isMeta"`
 	IsCompactSummary bool            `json:"isCompactSummary"`
 	Message          *message        `json:"message"`
+	Attachment       *attachment     `json:"attachment"`
 	Content          json.RawMessage `json:"content"` // system records
 	CompactMetadata  *struct {
 		Trigger   string `json:"trigger"`
 		PreTokens int64  `json:"preTokens"`
 	} `json:"compactMetadata"`
+}
+
+// attachment is context Claude Code adds to a turn: reminders, tool lists,
+// environment snapshots, and prompts the user queued while the model worked.
+type attachment struct {
+	Type   string `json:"type"`
+	Prompt string `json:"prompt"` // queued_command
 }
 
 type message struct {
@@ -86,9 +96,14 @@ type block struct {
 
 // bookkeeping are record types Claude Code writes for its own use. They are
 // skipped without a warning.
+// The list comes from Claude Code 2.x transcripts: titles, modes, request
+// logs, cost and permission state, file-history backups.
 func bookkeeping(t string) bool {
 	switch t {
-	case "summary", "file-history-snapshot", "queue-operation", "custom-title", "tag":
+	case "summary", "custom-title", "ai-title", "agent-name", "tag", "last-prompt", "mode", "permission-mode",
+		"pr-link", "relocated", "session-owner", "tools-used", "cost-state", "denial-counts", "derived-from",
+		"data-flow-records", "atis-latch", "api-request", "api-request-blob", "api-request-shape",
+		"file-history-snapshot", "file-history-delta", "queue-operation":
 		return true
 	}
 	return false
@@ -151,7 +166,7 @@ func (m *mapper) mapRecord(r record) result {
 	case bookkeeping(r.Type):
 		res.skipped = append(res.skipped, r.Type)
 		return res
-	case r.Type != "user" && r.Type != "assistant" && r.Type != "system":
+	case r.Type != "user" && r.Type != "assistant" && r.Type != "system" && r.Type != "attachment":
 		res.skipped = append(res.skipped, "unknown:"+r.Type)
 		res.warning = fmt.Sprintf("unknown record type %q", r.Type)
 		return res
@@ -177,6 +192,21 @@ func (m *mapper) mapRecord(r record) result {
 		evs = append(evs, pending{Event: store.Event{
 			SessionID: sid, TS: r.Timestamp, Actor: "harness", Kind: "compaction_marker",
 			Content: text(systemText(r.Content)), Payload: raw, Source: source(r, "", "0"),
+		}})
+	case "attachment":
+		// Only a queued prompt is conversation; the rest is harness context.
+		if r.Attachment == nil || r.Attachment.Type != "queued_command" || strings.TrimSpace(r.Attachment.Prompt) == "" {
+			kind := "attachment"
+			if r.Attachment != nil {
+				kind += ":" + r.Attachment.Type
+			}
+			res.skipped = append(res.skipped, kind)
+			return res
+		}
+		payload, _ := json.Marshal(map[string]any{"role": "user"})
+		evs = append(evs, pending{Event: store.Event{
+			SessionID: sid, TS: r.Timestamp, Actor: "user", Kind: "message", Content: text(r.Attachment.Prompt),
+			Payload: payload, Attrs: map[string]any{"sijill.cc.queued": true}, Source: source(r, "", "0"),
 		}})
 	case "user", "assistant":
 		if r.Message == nil {

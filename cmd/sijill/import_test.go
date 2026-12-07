@@ -20,12 +20,12 @@ func TestImportClaudeCode(t *testing.T) {
 	}
 
 	code, out, errw = runCLI(t, "import", "claude-code", "--db", db, src)
-	if code != exitOK || !strings.Contains(out, "events      20 (20 new, 0 already stored)") {
+	if code != exitOK || !strings.Contains(out, "events      21 (21 new, 0 already stored)") {
 		t.Fatalf("import: exit %d\n%s\n%s", code, out, errw)
 	}
 	code, out, _ = runCLI(t, "import", "claude-code", "--db", db, "--json", src)
 	var rep struct{ Written, Duplicates int }
-	if err := json.Unmarshal([]byte(out), &rep); code != exitOK || err != nil || rep.Written != 0 || rep.Duplicates != 20 {
+	if err := json.Unmarshal([]byte(out), &rep); code != exitOK || err != nil || rep.Written != 0 || rep.Duplicates != 21 {
 		t.Errorf("re-import: exit %d, %+v, %v", code, rep, err)
 	}
 

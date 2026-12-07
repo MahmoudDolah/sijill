@@ -61,18 +61,18 @@ func TestImportFixtures(t *testing.T) {
 	s := openStore(t)
 	rep := importAll(t, s, false)
 
-	wantEvents := map[string]int{"session_start": 2, "message": 9, "tool_call": 4, "tool_result": 4, "compaction_marker": 1}
+	wantEvents := map[string]int{"session_start": 2, "message": 10, "tool_call": 4, "tool_result": 4, "compaction_marker": 1}
 	if !maps.Equal(rep.Events, wantEvents) {
 		t.Errorf("events %v, want %v", rep.Events, wantEvents)
 	}
 	wantSkipped := map[string]int{
 		"summary": 1, "file-history-snapshot": 1, "assistant:thinking": 1, "user:image": 1,
-		"system:local_command": 1, "unknown:x-future-record": 1,
+		"system:local_command": 1, "unknown:x-future-record": 2, "attachment:total_tokens_reminder": 1, "ai-title": 1,
 	}
 	if !maps.Equal(rep.Skipped, wantSkipped) {
 		t.Errorf("skipped %v, want %v", rep.Skipped, wantSkipped)
 	}
-	if rep.Files != 2 || rep.Records != 24 || rep.Sessions != 2 || rep.Written != 20 || rep.Duplicates != 0 ||
+	if rep.Files != 2 || rep.Records != 28 || rep.Sessions != 2 || rep.Written != 21 || rep.Duplicates != 0 ||
 		rep.Malformed != 1 || rep.Invalid != 0 || rep.WarningCount != 2 {
 		t.Errorf("report %+v", rep)
 	}
@@ -85,6 +85,7 @@ func TestImportFixtures(t *testing.T) {
 		{"assistant", "message", ""}, {"user", "message", ""}, {"assistant", "tool_call", "Bash"},
 		{"tool", "tool_result", "Bash"}, {"assistant", "tool_call", "Task"}, {"tool", "tool_result", "Task"},
 		{"harness", "compaction_marker", ""}, {"harness", "message", ""}, {"user", "message", ""},
+		{"user", "message", ""},
 	}
 	if len(evs) != len(want) {
 		t.Fatalf("main session has %d events, want %d", len(evs), len(want))
@@ -143,6 +144,10 @@ func TestImportFixtures(t *testing.T) {
 		t.Errorf("harness messages: %v / %v", evs[13].Attrs, evs[1].Attrs)
 	}
 
+	if *evs[15].Content != "Also update the refund path." || evs[15].Attrs["sijill.cc.queued"] != true {
+		t.Errorf("queued prompt %+v", evs[15])
+	}
+
 	// The subagent run is its own session, linked to its parent.
 	agent := session(t, s, agentSID)
 	if len(agent) != 5 || agent[0].Attrs["sijill.cc.parent_session"] != mainSID || agent[0].Attrs["sijill.cc.agent_id"] != "a1b2c3d4" {
@@ -166,7 +171,7 @@ func TestReimportWritesNothing(t *testing.T) {
 	if second.Written != 0 || second.Duplicates != first.Written {
 		t.Errorf("re-import wrote %d, duplicates %d (first import wrote %d)", second.Written, second.Duplicates, first.Written)
 	}
-	if n := len(session(t, s, mainSID)); n != 15 {
+	if n := len(session(t, s, mainSID)); n != 16 {
 		t.Errorf("main session has %d events after re-import", n)
 	}
 }
@@ -180,7 +185,7 @@ func TestDryRunWritesNothing(t *testing.T) {
 	if st, err := s.Stats(context.Background()); err != nil || st.EventCount != 0 {
 		t.Errorf("dry run stored %d events (%v)", st.EventCount, err)
 	}
-	if rep := importAll(t, nil, true); rep.Events["message"] != 9 { // no store at all
+	if rep := importAll(t, nil, true); rep.Events["message"] != 10 { // no store at all
 		t.Errorf("storeless dry run %+v", rep)
 	}
 }

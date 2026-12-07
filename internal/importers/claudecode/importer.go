@@ -64,6 +64,7 @@ type Importer struct {
 	mapper   *mapper
 	callIDs  map[string]string // tool_use id -> tool_call event id, for parent_id
 	sessions map[string]bool
+	warned   map[string]bool // warnings already given, so each kind is reported once
 	report   Report
 }
 
@@ -74,6 +75,7 @@ func New(st Appender, opts Options) *Importer {
 	}
 	return &Importer{
 		store: st, opts: opts, mapper: newMapper(), callIDs: map[string]string{}, sessions: map[string]bool{},
+		warned: map[string]bool{},
 		report: Report{Events: map[string]int{}, Skipped: map[string]int{}, Warnings: []string{}, DryRun: opts.DryRun},
 	}
 }
@@ -161,8 +163,9 @@ func (im *Importer) importLine(ctx context.Context, path string, lineNo int, lin
 	for _, s := range res.skipped {
 		im.report.Skipped[s]++
 	}
-	if res.warning != "" {
-		im.report.warn(im.opts.Logger, fmt.Sprintf("%s:%d: %s", filepath.Base(path), lineNo, res.warning))
+	if res.warning != "" && !im.warned[res.warning] { // once per kind; Skipped has the counts
+		im.warned[res.warning] = true
+		im.report.warn(im.opts.Logger, fmt.Sprintf("%s:%d: %s (further ones are counted, not listed)", filepath.Base(path), lineNo, res.warning))
 	}
 	if len(res.events) == 0 {
 		return nil

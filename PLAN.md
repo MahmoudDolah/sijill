@@ -13,11 +13,11 @@ Work top to bottom. Each milestone ends with its acceptance criteria passing in 
 
 ## M1 — Store
 
-- [ ] `store.Open` applies pragmas (§4.1 S6), checks capabilities (S5), runs `sqlite.sql` as migration 0001.
-- [ ] `Append(ctx, []Event)`: validate against `event.schema.json`, normalize timestamps, assign ULID and `seq` in one transaction, truncate content over 32 KiB and store the blob (§3.4), idempotency on `source.ref` (§7.3).
-- [ ] Scrubber (§11.1) applied to content and payload before write, with tests for each pattern.
-- [ ] `Redact(ctx, target)` per §11.2, including FTS delete, blob cleanup, `llm_cache_sources` cleanup.
-- [ ] Conformance tests: event schema, immutability, ordering under concurrent appends, idempotency, truncation, redaction.
+- [x] `store.Open` applies pragmas (§4.1 S6), checks capabilities (S5), runs `sqlite.sql` as migration 0001.
+- [x] `Append(ctx, []Event)`: validate against `event.schema.json`, normalize timestamps, assign ULID and `seq` in one transaction, truncate content over 32 KiB and store the blob (§3.4), idempotency on `source.ref` (§7.3).
+- [x] Scrubber (§11.1) applied to content and payload before write, with tests for each pattern.
+- [x] `Redact(ctx, target)` per §11.2, including FTS delete, blob cleanup, `llm_cache_sources` cleanup.
+- [x] Conformance tests: event schema, immutability, ordering under concurrent appends, idempotency, truncation, redaction.
 
 **Done when:** those conformance areas pass and `sijill doctor` reports a healthy store.
 

@@ -19,9 +19,10 @@ const (
 	sqliteOK   = 0
 	sqliteDeny = 1
 
-	actionRead     = 20
-	actionSelect   = 21
-	actionFunction = 31
+	actionRead      = 20
+	actionSelect    = 21
+	actionFunction  = 31
+	actionRecursive = 33
 )
 
 // authorizerFunc is the driver-neutral shape of SQLite's authorizer callback:
@@ -56,16 +57,17 @@ var documentedViews = map[string]bool{
 	"v_feedback": true, "v_facts": true, "v_entities": true,
 }
 
-// viewsOnlyPolicy is the SPEC §5.1 authorizer rule, tightened to exact view
-// names: allow SELECT and allowlisted functions; allow READ when the table or
-// the reporting view is a documented view; deny everything else.
+// viewsOnlyPolicy is the SPEC §5.1 authorizer rule as amended in M0: allow
+// SELECT, RECURSIVE and allowlisted functions; allow READ when the table or
+// the reporting view is a documented view (exact name), or when the read has
+// no schema (a recursive CTE's self-reference); deny everything else.
 //
 // It is still not sufficient on its own: a CTE named exactly like a view
 // spoofs the view argument (see TestAuthorizerSpoofedByCTE). sqlguard (M2)
 // must also reject statements that define such a CTE.
-func viewsOnlyPolicy(action int, arg1, arg2, _, view string) int {
+func viewsOnlyPolicy(action int, arg1, arg2, dbName, view string) int {
 	switch action {
-	case actionSelect:
+	case actionSelect, actionRecursive: // WITH RECURSIVE is a SELECT (Q2); the timeout bounds it (Q4)
 		return sqliteOK
 	case actionFunction:
 		if allowedFunctions[strings.ToLower(arg2)] {
@@ -73,6 +75,11 @@ func viewsOnlyPolicy(action int, arg1, arg2, _, view string) int {
 		}
 	case actionRead:
 		if documentedViews[arg1] || documentedViews[view] {
+			return sqliteOK
+		}
+		// A recursive CTE's reference to itself arrives as a READ of the CTE
+		// name with no schema. Stored tables always report one ("main").
+		if dbName == "" {
 			return sqliteOK
 		}
 	}
@@ -320,6 +327,7 @@ func checkAuthorizer(t *testing.T, d driverUnderTest, path string) {
 		`SELECT count(*) FROM v_sessions`, // the view has a subquery on projection_state
 		`SELECT count(*) FROM v_tool_calls`,
 		`WITH x AS (SELECT * FROM v_events) SELECT count(*) FROM x`,
+		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3) SELECT count(*) FROM n, v_sessions`,
 	}
 	for _, q := range viewQueries {
 		var n int

@@ -361,10 +361,13 @@ In order of precedence:
 
 Session hash chains MUST be persisted (they are rebuildable from the log) so sessions survive restarts.
 
+Normalization (reference): a message hashes as its `role`, its text (a string `content`, or the `text` parts of an array joined by newlines, other parts as their compact JSON), its `tool_call_id`, and each tool call's `id`, `name` and `arguments` string, each trimmed and separated by a zero byte. Hashes cover the messages as the client sent them, before any injection (§8.1.4, §8.1.5). After a response, the returned assistant message is added to the chain, so the client's next request matches it. When several sessions share the longest matching prefix, the most recently active one wins.
+
 #### 8.1.3 Recording
 
 - Only messages **after** the matched prefix are appended, so the resent history is not logged twice.
-- If the request diverges from the stored chain inside the session (the client edited or compacted its history), the proxy appends a `compaction_marker` and then the divergent messages with `attrs["sijill.replayed"]=true`.
+- If the request diverges from the stored chain inside the session (the client edited or compacted its history), the proxy appends a `compaction_marker` and then the divergent messages with `attrs["sijill.replayed"]=true`. The marker's `kept_prefix_len` is the matched prefix length and `dropped_count` the number of stored chain messages after it; the stored chain is then replaced from that point by the request's.
+- Messages from the request are recorded with `ts` set to the time the proxy received it; the response with the time it arrived.
 - After the upstream response completes, the assistant message and any tool calls are appended.
 - A client's own tool results arrive in the next request and are recorded as `tool_result` events linked by `tool_call_id`.
 - Recording MUST NOT delay forwarding of the upstream response to the client by more than the time to enqueue the write. Writes happen asynchronously through a bounded queue; if the queue is full the proxy drops the write, logs an error, and increments a counter. It never blocks the client.
@@ -377,7 +380,7 @@ Session hash chains MUST be persisted (they are rebuildable from the log) so ses
 
 #### 8.1.5 L0 injection
 
-When enabled (default on), the proxy adds an L0 block to the system prompt: up to 800 tokens of facts from `l0_facts` (non-stale first), plus a two-line note that memory tools exist. Because many chat templates accept only one system message, the block is **appended to the first system message**, or inserted as a new first system message if there is none. It is delimited as `<sijill_memory> … </sijill_memory>`.
+When enabled (default on), the proxy adds an L0 block to the system prompt: up to 800 tokens of facts from `l0_facts` (non-stale first), plus a two-line note that memory tools exist. Because many chat templates accept only one system message, the block is **appended to the first system message**, or inserted as a new first system message if there is none. It is delimited as `<sijill_memory> … </sijill_memory>`. The note about memory tools is included only when the tools were injected (§8.1.4); with no facts and no tools, no block is added.
 
 #### 8.1.6 Internal tool loop
 
@@ -386,7 +389,8 @@ When the model calls memory tools:
 1. The proxy executes them (respecting §6.8), appends the calls and results to the conversation, and calls upstream again.
 2. This repeats until the model returns a response with no memory tool calls, or the budget is exhausted.
 3. The client sees only the final response. If the final response contains client tool calls, they are returned to the client as normal.
-4. If a response mixes memory and client tool calls, the proxy executes the memory calls and re-queries; it does not return a partial set of client calls.
+4. If a response mixes memory and client tool calls, the proxy executes the memory calls and re-queries; it does not return a partial set of client calls. The assistant turn it appends carries only the memory calls, since the client calls have no results.
+   Once the budget is exhausted, the calls that hit it get `budget_exhausted` results, and the next upstream request is sent without memory tools, so the model has to answer.
 5. All memory tool calls and results are recorded with `internal: true`.
 
 #### 8.1.7 Streaming

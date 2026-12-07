@@ -113,7 +113,7 @@ func printImportReport(w io.Writer, r claudecode.Report) {
 	if len(r.Skipped) > 0 {
 		fmt.Fprintln(w, "skipped")
 		for _, k := range slices.Sorted(maps.Keys(r.Skipped)) {
-			fmt.Fprintf(w, "  %-28s %d\n", k, r.Skipped[k])
+			fmt.Fprintf(w, "  %-36s %d\n", k, r.Skipped[k])
 		}
 	}
 	if r.WarningCount > 0 {

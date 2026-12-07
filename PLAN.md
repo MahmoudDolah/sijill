@@ -33,9 +33,9 @@ Work top to bottom. Each milestone ends with its acceptance criteria passing in 
 
 ## M3 — Claude Code importer (first real data)
 
-- [ ] Recorded, anonymized fixtures of Claude Code transcript files in `testdata/`.
-- [ ] `sijill import claude-code [path]`: maps records to events, sets `parent_id` on tool results, `source.ref` per record, preserves timestamps, skips unknown record types with a warning, `--dry-run`.
-- [ ] Run on the author's transcripts (with permission): report sessions, events, skipped types; spot-check with `sijill search`.
+- [x] Recorded, anonymized fixtures of Claude Code transcript files in `testdata/`. (Synthetic: written by hand, no real data.)
+- [x] `sijill import claude-code [path]`: maps records to events, sets `parent_id` on tool results, `source.ref` per record, preserves timestamps, skips unknown record types with a warning, `--dry-run`.
+- [x] Run on the author's transcripts (with permission): report sessions, events, skipped types; spot-check with `sijill search`.
 
 **Done when:** re-importing the same files writes nothing new, and a handful of real lookups via the CLI find the right events.
 

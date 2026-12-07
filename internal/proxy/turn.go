@@ -79,10 +79,11 @@ func (t *turn) recordRequest() {
 	t.s.rec.enqueue(job{events: evs, chain: &chainWrite{session: t.session, from: t.matched, hashes: newHashes}})
 }
 
-// run sends the request upstream with memory, runs the tool loop, and
-// answers the client (§8.1.4 to §8.1.6).
-func (t *turn) run(w http.ResponseWriter) {
-	s, ctx := t.s, t.r.Context()
+// prepare decides on tool injection (§8.1.4) and returns the messages to
+// send, with the L0 block added (§8.1.5). An error means the facts could
+// not be read, and the turn fails open.
+func (t *turn) prepare() ([]json.RawMessage, bool, error) {
+	s := t.s
 	inject, collision := false, ""
 	if s.opts.InjectTools {
 		inject, collision = injectDecision(t.req, s.memory)
@@ -90,19 +91,29 @@ func (t *turn) run(w http.ResponseWriter) {
 			s.log.Warn("client tool shadows a memory tool; memory tools not injected", "tool", collision)
 		}
 	}
-
 	var rawMsgs []json.RawMessage
 	_ = json.Unmarshal(t.req["messages"], &rawMsgs) // parsed once already
 	if s.opts.InjectL0 {
-		facts, err := s.st.Facts(ctx, 100)
+		facts, err := s.st.Facts(t.r.Context(), 100)
 		if err != nil {
-			s.log.Error("reading facts failed; forwarding without memory", "err", err)
-			s.forwardRaw(w, t.r, t.body)
-			return
+			return nil, false, err
 		}
 		if block := l0Block(facts, s.opts.L0MaxTokens, inject); block != "" {
 			rawMsgs = withSystemBlock(rawMsgs, t.msgs, block)
 		}
+	}
+	return rawMsgs, inject, nil
+}
+
+// run sends the request upstream with memory, runs the tool loop, and
+// answers the client (§8.1.4 to §8.1.6).
+func (t *turn) run(w http.ResponseWriter) {
+	s, ctx := t.s, t.r.Context()
+	rawMsgs, inject, err := t.prepare()
+	if err != nil {
+		s.log.Error("reading facts failed; forwarding without memory", "err", err)
+		s.forwardRaw(w, t.r, t.body)
+		return
 	}
 
 	budget := tools.NewTurnBudget(s.opts.Budget)
@@ -145,7 +156,7 @@ func (t *turn) run(w http.ResponseWriter) {
 			return
 		}
 
-		next, exhausted, err := t.runMemoryCalls(am, memCalls, cr.Model, budget)
+		next, exhausted, err := t.runMemoryCalls(am, memCalls, cr.Model, budget, true)
 		if errors.Is(err, errFailOpen) {
 			s.log.Error("memory tool unavailable; forwarding without memory")
 			s.forwardRaw(w, t.r, t.body)
@@ -178,13 +189,18 @@ func (t *turn) upstreamBody(msgs []json.RawMessage, toolsOn bool) []byte {
 // returns the assistant and tool messages to append. The assistant message
 // carries only the memory calls; client calls in a mixed response are
 // dropped, and the model asks for them again after the re-query.
-func (t *turn) runMemoryCalls(am message, calls []toolCall, model string, budget tools.Budget) ([]json.RawMessage, bool, error) {
+// recordText is false when streaming, where the round's text is recorded
+// with the final message instead (§8.1.7 rule 6).
+func (t *turn) runMemoryCalls(am message, calls []toolCall, model string, budget tools.Budget, recordText bool) ([]json.RawMessage, bool, error) {
 	s, ctx := t.s, t.r.Context()
 	now := s.opts.Now()
 	o := eventOpts{session: t.session, ts: now, model: model, internal: true}
 
-	assistant := message{Role: "assistant", Content: am.Content, ToolCalls: calls}
-	evs := messageEvents(assistant, o)
+	recorded := message{Role: "assistant", ToolCalls: calls}
+	if recordText {
+		recorded.Content = am.Content
+	}
+	evs := messageEvents(recorded, o)
 	content := am.Content
 	if len(content) == 0 {
 		content = json.RawMessage("null")

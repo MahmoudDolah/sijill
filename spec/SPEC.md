@@ -404,7 +404,7 @@ When the client requests `stream: true`:
 
 The rules in detail:
 
-1. **Forwarding.** Each upstream chunk is forwarded as it arrives, with its `tool_calls` removed from the delta and its `finish_reason` and any usage-only chunk held back. Other delta fields (for example `reasoning` or `reasoning_content`) pass through unchanged. A chunk left with nothing to deliver (an empty delta apart from `role`, no `finish_reason`) is dropped.
+1. **Forwarding.** Each upstream chunk is forwarded as it arrives, with its `tool_calls` removed from the delta and its `finish_reason` and any usage-only chunk held back. Other delta fields (for example `reasoning` or `reasoning_content`) pass through unchanged. A chunk left with nothing to deliver (a delta that is empty or holds only an empty or null `content`, and no `finish_reason`) is dropped; a first-round delta that carries `role` is still delivered.
 2. **Buffering.** Tool-call deltas are merged by their `index`: `id`, `type` and `function.name` come from the first fragment that carries them, and `function.arguments` fragments are concatenated. Runtimes differ here (some send each call whole in one chunk, others split the arguments over many chunks); both are valid.
 3. **End of a round.** When the upstream stream ends (`[DONE]` or end of body) and the buffered calls hold no memory calls, the proxy sends the client calls in one chunk, numbered from `index` 0 in order, then the held `finish_reason`, then usage, then a single `data: [DONE]`.
 4. **Follow-up rounds.** Follow-up upstream requests are streamed too. Their chunks are sent with the `id` and `created` of the first upstream response, and without `role` in the delta. Client calls in a mixed round are dropped, as in §8.1.6.

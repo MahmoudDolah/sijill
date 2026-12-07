@@ -54,6 +54,9 @@ func newUpstream(t *testing.T) *upstream {
 		}
 		status, out := next()
 		w.Header().Set("Content-Type", "application/json")
+		if strings.HasPrefix(out, "data:") {
+			w.Header().Set("Content-Type", "text/event-stream")
+		}
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, out)
 	}))
@@ -547,9 +550,9 @@ func TestPassThrough(t *testing.T) {
 		t.Errorf("models: %d %s", resp.StatusCode, b)
 	}
 
-	// Streaming passes through byte for byte, unrecorded (until M5).
+	// Several streamed choices pass through byte for byte, unrecorded.
 	e.up.push(func() (int, string) { return 200, "data: [DONE]\n\n" })
-	streamed := `{"model":"m","stream":true,"messages":[` + user1 + `]}`
+	streamed := `{"model":"m","stream":true,"n":2,"messages":[` + user1 + `]}`
 	e.chat(streamed)
 	if got := string(e.up.requests()[1].body); got != streamed {
 		t.Errorf("stream request changed: %s", got)

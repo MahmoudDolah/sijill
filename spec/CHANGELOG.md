@@ -2,6 +2,7 @@
 
 ## 0.1.0-draft — 2026-12-06
 
+- §8.1.7: spelled out streaming: which chunk fields are forwarded or held back, how tool-call fragments are merged, the end of a round, ids and `role` in follow-up rounds, summed usage, what is recorded (all text the client received, once; nothing on client disconnect), the error event after the stream has started, fail open mid-stream, and pass-through for `n` > 1.
 - §8.1.2: defined the reference message normalization for session hash chains, that chains hash the client's messages before injection and include the returned assistant message, and that the most recently active session wins a tied prefix.
 - §8.1.3: defined the divergence marker's counts and the chain replacement, and the `ts` of recorded request and response messages.
 - §8.1.5: the memory-tools note appears only when tools were injected; nothing is added when there are no facts and no tools.

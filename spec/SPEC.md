@@ -402,6 +402,18 @@ When the client requests `stream: true`:
 - If buffered calls include memory tools, the proxy runs the loop (§8.1.6) and streams the follow-up upstream response into the **same** client stream, under one completion id, re-indexing tool-call `index` values so they are consistent. The client receives a single `[DONE]`.
 - Text the model emitted before a memory call ("let me check…") reaches the client. This is accepted behavior in v0.1.
 
+The rules in detail:
+
+1. **Forwarding.** Each upstream chunk is forwarded as it arrives, with its `tool_calls` removed from the delta and its `finish_reason` and any usage-only chunk held back. Other delta fields (for example `reasoning` or `reasoning_content`) pass through unchanged. A chunk left with nothing to deliver (an empty delta apart from `role`, no `finish_reason`) is dropped.
+2. **Buffering.** Tool-call deltas are merged by their `index`: `id`, `type` and `function.name` come from the first fragment that carries them, and `function.arguments` fragments are concatenated. Runtimes differ here (some send each call whole in one chunk, others split the arguments over many chunks); both are valid.
+3. **End of a round.** When the upstream stream ends (`[DONE]` or end of body) and the buffered calls hold no memory calls, the proxy sends the client calls in one chunk, numbered from `index` 0 in order, then the held `finish_reason`, then usage, then a single `data: [DONE]`.
+4. **Follow-up rounds.** Follow-up upstream requests are streamed too. Their chunks are sent with the `id` and `created` of the first upstream response, and without `role` in the delta. Client calls in a mixed round are dropped, as in §8.1.6.
+5. **Usage.** If upstream sent usage, the client gets one usage chunk at the end whose `prompt_tokens`, `completion_tokens` and `total_tokens` are summed over all rounds; other usage fields come from the last round.
+6. **Recording.** The recorded assistant message holds all the `content` the client received across rounds, since that is what the client sends back next turn (§8.1.2). The internal tool-call events of a round carry only the calls, so no text is recorded twice. If the client disconnects mid-stream, the response is not recorded and not added to the chain.
+7. **Errors.** If the first upstream response is not a `200` event stream, it is returned to the client unchanged. If a follow-up upstream request fails once the client stream has started, the proxy sends one event `data: {"error": {"message": ..., "type": "upstream_error"}}` and then `data: [DONE]`.
+8. **Fail open mid-stream.** If a memory tool returns `unavailable` or `internal`, the proxy re-sends the client's original request upstream, without memory tools or L0, and streams its response into the same client stream. Text already sent stays.
+9. **Several choices.** A streaming request with `n` greater than 1 is forwarded unchanged and not recorded.
+
 #### 8.1.8 Security and operations
 
 - Binds to `127.0.0.1` by default. The admin API (`/sijill/v1/*`) runs on a separate listener, also loopback-only by default.

@@ -306,9 +306,10 @@ type Fact struct {
 	Stale       bool   `json:"stale"`
 }
 
-// Facts returns up to n facts from the active generation, by key.
+// Facts returns up to n facts from the active generation, current ones
+// first (SPEC §8.1.5), then by key.
 func (s *Store) Facts(ctx context.Context, n int) ([]Fact, error) {
-	rows, err := s.reader.QueryContext(ctx, `SELECT key, value, as_of_event_id, stale FROM v_facts ORDER BY key LIMIT ?`, n)
+	rows, err := s.reader.QueryContext(ctx, `SELECT key, value, as_of_event_id, stale FROM v_facts ORDER BY stale, key LIMIT ?`, n)
 	if err != nil {
 		return nil, fmt.Errorf("facts: %w", err)
 	}
@@ -348,4 +349,21 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 		st.FirstTS, st.LastTS = &first.String, &last.String
 	}
 	return st, nil
+}
+
+// FindToolCall returns the latest tool_call event in a session with the
+// given payload tool_call_id, internal ones included. The proxy uses it to
+// set parent_id on tool results (SPEC §3.3).
+func (s *Store) FindToolCall(ctx context.Context, sessionID, toolCallID string) (string, error) {
+	var id string
+	err := s.reader.QueryRowContext(ctx, `SELECT event_id FROM events
+		WHERE session_id = ? AND json_extract(payload, '$.tool_call_id') = ? AND kind = 'tool_call'
+		ORDER BY seq DESC LIMIT 1`, sessionID, toolCallID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("tool call %s in session %s: %w", toolCallID, sessionID, ErrNotFound)
+	}
+	if err != nil {
+		return "", fmt.Errorf("find tool call: %w", err)
+	}
+	return id, nil
 }

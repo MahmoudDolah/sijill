@@ -264,7 +264,7 @@ Optional: `max_chars_per_event` (default 4,000, max 32,768), `full_content` (def
 
 Redacted events are returned with `content: null` and `redacted: true` so the model can see a gap exists.
 
-Internal events (§8.1.6) are returned in `event_ids` mode, since `memory_search` with `include_internal` can surface their ids, and skipped in window and range modes, so a window counts only public events. In `event_ids` mode, ids that match no event are listed in `missing_event_ids`; the call fails with `not_found` only when none match. In window mode, an `around_event_id` that is unknown or belongs to another session is `not_found`. More than one mode, or none, is `invalid_argument`.
+Internal events (§8.1.6) are returned in `event_ids` mode, since `memory_search` with `include_internal` can surface their ids, and skipped in window and range modes, so a window counts only public events. Without `around_event_id`, a window is the session's last `before + 1 + after` public events (11 by default). In `event_ids` mode, ids that match no event are listed in `missing_event_ids`; the call fails with `not_found` only when none match. In window mode, an `around_event_id` that is unknown or belongs to another session is `not_found`. More than one mode, or none, is `invalid_argument`.
 
 ### 6.5 memory_query
 

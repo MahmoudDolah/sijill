@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"embed"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,7 +13,6 @@ import (
 
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver (ADR 0001)
 
-	"github.com/MahmoudDolah/sijill"
 	"github.com/MahmoudDolah/sijill/internal/scrub"
 )
 
@@ -168,14 +168,29 @@ type migration struct {
 	apply func(ctx context.Context, tx *sql.Tx, s *Store) error
 }
 
+// migrationFiles holds the frozen migration scripts. 0001 is the reference
+// schema as first released; spec/schemas/sqlite.sql moves on, and each later
+// file upgrades a store to match it (SPEC §4.1 S4).
+//
+//go:embed migrations/*.sql
+var migrationFiles embed.FS
+
+// sqlStep runs one embedded migration file.
+func sqlStep(file string) func(ctx context.Context, tx *sql.Tx, s *Store) error {
+	return func(ctx context.Context, tx *sql.Tx, _ *Store) error {
+		ddl, err := migrationFiles.ReadFile("migrations/" + file)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, string(ddl))
+		return err
+	}
+}
+
 func migrations() []migration {
 	return []migration{
 		{"0001 reference schema", func(ctx context.Context, tx *sql.Tx, s *Store) error {
-			ddl, err := sijill.Schemas.ReadFile(sijill.SQLiteDDLPath)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, string(ddl)); err != nil {
+			if err := sqlStep("0001_initial.sql")(ctx, tx, s); err != nil {
 				return err
 			}
 			id, err := s.ids.next()
@@ -189,6 +204,7 @@ func migrations() []migration {
 			_, err = tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES ('store_id', ?), ('created_at', ?)`, id, created)
 			return err
 		}},
+		{"0002 session titles and read-time staleness", sqlStep("0002_titles_staleness.sql")},
 	}
 }
 

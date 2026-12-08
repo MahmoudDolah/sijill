@@ -38,7 +38,7 @@ func TestDoctorHealthy(t *testing.T) {
 	if code := run(context.Background(), []string{"doctor", "--db", path}, &stdout, &stderr); code != exitOK {
 		t.Fatalf("exit %d, stdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
 	}
-	for _, want := range []string{"healthy", "1 in 1 sessions", "fts5 ok", "migration 1 of 1", "l1_entities"} {
+	for _, want := range []string{"healthy", "1 in 1 sessions", "fts5 ok", "migration 2 of 2", "l1_entities"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, stdout.String())
 		}

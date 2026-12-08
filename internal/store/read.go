@@ -244,7 +244,7 @@ type SessionRef struct {
 	Project     *string `json:"project"`
 }
 
-const sessionColumns = `session_id, title, summary_stale, started_at, last_event_at, event_count, project`
+const sessionColumns = `session_id, title, title_stale, started_at, last_event_at, event_count, project`
 
 func scanSession(r rowScanner) (SessionRef, error) {
 	var (

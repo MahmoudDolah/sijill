@@ -212,6 +212,10 @@ func clearEvent(ctx context.Context, tx *sql.Tx, tg target) error {
 			WHERE (generation, session_id) IN
 			(SELECT generation, derived_key FROM provenance WHERE projection = 'l1_session_summaries' AND event_id = ?)`,
 			[]any{tg.eventID}},
+		{"invalidate titles", `UPDATE l1_session_titles SET stale = 1, title = NULL
+			WHERE (generation, session_id) IN
+			(SELECT generation, derived_key FROM provenance WHERE projection = 'l1_session_titles' AND event_id = ?)`,
+			[]any{tg.eventID}},
 		{"delete entities", `DELETE FROM l1_entities WHERE event_id = ?`, []any{tg.eventID}},
 		{"delete entity provenance", `DELETE FROM provenance WHERE projection = 'l1_entities' AND event_id = ?`, []any{tg.eventID}},
 	}

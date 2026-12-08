@@ -2,6 +2,11 @@
 
 ## 0.1.0-draft — 2026-12-06
 
+- §9.1: projections read only public, unredacted events. Defined the reference entity rules per type (§9.1.1), the L0 fact rules (`note:<event_id>`, `project.current`; §9.1.2) and a new deterministic projection, `l1_session_titles` (§9.1.3), so sessions have titles with summaries off.
+- §5: `v_sessions.title` falls back to the rule-based title; new column `title_stale`.
+- §9.2, §9.3: batches re-read the watermark in their transaction; the reference build, switch, cleanup and resume steps.
+- §9.5: staleness is computed by the views against the watermark; what is stale for facts, titles and entities, and how invalidated rows are recomputed. §13 staleness conformance cases follow from it.
+- §4.1 S4: `sqlite.sql` is the full current schema; older stores reach it through migrations. `sqlite.sql` gains `l1_session_titles` and the new `v_sessions` and `v_facts`.
 - §8.1.7: spelled out streaming: which chunk fields are forwarded or held back, how tool-call fragments are merged, the end of a round, ids and `role` in follow-up rounds, summed usage, what is recorded (all text the client received, once; nothing on client disconnect), the error event after the stream has started, fail open mid-stream, and pass-through for `n` > 1.
 - §8.1.2: defined the reference message normalization for session hash chains, that chains hash the client's messages before injection and include the returned assistant message, and that the most recently active session wins a tied prefix.
 - §8.1.3: defined the divergence marker's counts and the chain replacement, and the `ts` of recorded request and response messages.

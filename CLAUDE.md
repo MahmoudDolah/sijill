@@ -5,7 +5,7 @@ Sijill is an open, model-agnostic memory layer for LLM agents: every turn goes i
 ## Source of truth
 
 - `spec/SPEC.md` is normative. Read the relevant section before implementing anything.
-- `spec/schemas/event.schema.json`, `spec/schemas/tools.schema.json` and `spec/schemas/sqlite.sql` are part of the spec. Embed them in the binary (`embed.FS`) and use them directly: validate ingest against the event schema, build tool definitions from `x-sijill-tools`, run `sqlite.sql` as migration 0001.
+- `spec/schemas/event.schema.json`, `spec/schemas/tools.schema.json` and `spec/schemas/sqlite.sql` are part of the spec. Embed them in the binary (`embed.FS`) and use them directly: validate ingest against the event schema, build tool definitions from `x-sijill-tools`. `sqlite.sql` is the full current schema; the store applies frozen migrations from `internal/store/migrations/` (0001 is the first `sqlite.sql`), and a test checks they build exactly `sqlite.sql`. A schema change edits `sqlite.sql` and adds the next migration in the same change.
 - `PLAN.md` is the build order. Work one milestone at a time and tick its boxes when its acceptance criteria pass.
 - If implementation shows the spec is wrong or unclear, change `SPEC.md` (and schemas) in the same change and add a line to `spec/CHANGELOG.md`. Never let code and spec silently disagree.
 

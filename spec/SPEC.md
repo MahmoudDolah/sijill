@@ -155,7 +155,7 @@ The normative requirements are behavioral (§4.1). The reference DDL is `schemas
 - **S1.** The event table MUST reject `DELETE`, and MUST reject `UPDATE` except the redaction transition (§11.2). The reference DDL enforces this with triggers so that a bug in application code cannot violate I1.
 - **S2.** Full-text search MUST cover `content` and `name`. The reference uses an FTS5 external-content table with `porter unicode61` tokenization.
 - **S3.** Append MUST be atomic: event row, FTS row, blob (if any) and deterministic projections (§9.2) commit in one transaction.
-- **S4.** The store MUST record its schema version and run forward-only migrations.
+- **S4.** The store MUST record its schema version and run forward-only migrations. `schemas/sqlite.sql` is always the full current reference schema; a store created by an earlier version reaches it through migrations, never by re-running the file.
 - **S5.** The store MUST verify at startup that FTS5 and JSON functions are available and refuse to start otherwise.
 - **S6.** SQLite stores SHOULD run with `journal_mode=WAL`, `foreign_keys=ON`, `secure_delete=ON` (so redacted content is overwritten on disk, §11.2) and a busy timeout of at least 5 s.
 
@@ -168,6 +168,7 @@ The normative requirements are behavioral (§4.1). The reference DDL is `schemas
 | `blobs` | log | Full content of truncated events, by SHA-256. |
 | `sessions` | deterministic projection | One row per session: first/last event, counts, client, model, project. |
 | `l1_session_summaries` | model-derived projection | Title, summary, topics per session. |
+| `l1_session_titles` | deterministic projection | A rule-based title per session (§9.1.3), used when there is no summary title. |
 | `l1_entities` | deterministic projection | Entity (file path, URL, error name, …) → event. |
 | `l0_facts` | projection | Hot facts with values and provenance. |
 | `provenance` | projection metadata | (derived table, derived key) → source event id. |
@@ -184,7 +185,7 @@ The `memory_query` tool (§6.5) and `sijill query` CLI run SQL against **documen
 | View | Columns |
 |---|---|
 | `v_events` | `event_id, session_id, seq, ts, actor, kind, name, content, content_truncated, parent_id, tool_call_id, is_error, model` — excludes `internal` events; `content` is NULL when redacted |
-| `v_sessions` | `session_id, started_at, last_event_at, event_count, client, model, project, title, summary, summary_stale` |
+| `v_sessions` | `session_id, started_at, last_event_at, event_count, client, model, project, title, summary, summary_stale, title_stale` — `title` is the summary's title when there is one, else the rule-based title |
 | `v_tool_calls` | `call_event_id, result_event_id, session_id, ts, name, arguments, is_error, result_excerpt` |
 | `v_feedback` | `event_id, session_id, ts, signal, score, target_event_id, content` |
 | `v_facts` | `key, value, as_of_event_id, stale, source_event_ids` |
@@ -453,23 +454,55 @@ Each projection has a name, a version, and is either **deterministic** (computed
 |---|---|---|
 | `sessions` | deterministic | yes (maintained in the append transaction) |
 | `l1_entities` | deterministic | yes |
+| `l1_session_titles` | deterministic | yes |
 | `l0_facts` (from `note` events and rules) | deterministic | yes |
 | `l1_session_summaries` | model-derived | behind a flag |
 | `l0_facts` (LLM-extracted) | model-derived | later |
 
-v0.1 entity extractors: file paths, URLs, exception and error names, git branches and SHAs, tool names, and the first word of shell commands in tool calls.
+Deterministic projections read only public, unredacted events (`internal = 0`, `redacted = 0`): Sijill's own memory-tool traffic never becomes an entity, fact or title.
+
+#### 9.1.1 Entities
+
+`l1_entities` holds one row per (type, value, event). The sources are the `content` of `message`, `note`, `tool_call` and `tool_result` events, plus a tool call's name and arguments. The reference rules:
+
+| Type | Rule |
+|---|---|
+| `url` | `http://` or `https://` followed by characters other than whitespace, quotes, backticks and `<>`. Trailing `.,;:!?'"*` are removed, and a trailing `)` or `]` when the URL has no matching opener. |
+| `path` | A token (split on whitespace, quotes, backticks and `()<>[]{},;=`) that is not part of a URL and either starts with `~/`, `./` or `../`, or starts with `/` and has at least two segments or a file extension, or contains a `/` and ends in a file extension (`.` plus 1–8 letters or digits). Surrounding `*` (markdown emphasis), a trailing `:line` or `:line:col` and trailing `.,:;` are removed. 2 to 512 characters. |
+| `error` | A name ending in `Error` or `Exception` after at least one more character (`TypeError`, `java.lang.NullPointerException`; dotted prefixes kept), or one of the errno names `EACCES EADDRINUSE ECONNREFUSED ECONNRESET EEXIST EISDIR ENOENT ENOTDIR EPERM EPIPE ETIMEDOUT`. |
+| `git_ref` | A commit SHA: 7 to 40 lowercase hex characters with at least one digit and one letter, not touching other letters, digits or `-` (so UUID parts and longer hex runs do not count). A branch: the name argument of `git checkout [-b\|-B]`, `git switch [-c\|-C]`, `git branch`, `git merge`, `git rebase` and `git push [-u\|--set-upstream] <remote>` in a tool call's command, or the name after `On branch ` in a tool result. Names match `[A-Za-z0-9._/-]+`, do not start with `-`, and are not `HEAD`. |
+| `tool` | The `name` of a `tool_call` event. |
+| `command` | For a `tool_call` whose arguments object has a string `command` or `cmd`: its first word, after skipping `NAME=value` assignments and the wrappers `sudo`, `env`, `time` and `nohup`, reduced to its base name (`/usr/bin/git` → `git`). It must match `[A-Za-z0-9._+-]{1,64}`; the shell keywords `for`, `while`, `until`, `if`, `case` and `select` yield none. |
+
+An event yields at most 100 entities; duplicates within an event count once.
+
+#### 9.1.2 L0 facts
+
+| Key | Value | Source |
+|---|---|---|
+| `note:<event_id>` | The note's content, whitespace collapsed, at most 500 characters (cut at a word boundary, ending with `…`). | The note event. |
+| `project.current` | `payload.project` of the `session_start` event with the latest `ts` among those that name a non-empty project (ties broken by log position). | That event. |
+
+#### 9.1.3 Session titles
+
+`l1_session_titles` holds one title per session, from the session's earliest `user` `message` (by `seq`) whose cleaned text is not empty. Cleaning removes XML-like tag blocks (`<name …>…</name>`) and lone tags, collapses whitespace, and cuts the text to 80 characters at a word boundary, ending with `…`. A title never changes once set, except after a redaction (§9.5).
 
 ### 9.2 Incremental processing
 
 - Each projection keeps a **watermark**: the log position (reference: `events.id`) of the last event it processed, in `projection_state`. Log position is used rather than `event_id` because it is strictly increasing even across clock changes.
 - The projector processes events after the watermark in batches and advances the watermark in the same transaction as its writes.
 - Deterministic projections that are cheap per event (`sessions`) MAY be maintained inside the append transaction instead.
+- Each batch runs in one write transaction that re-reads the watermark, so two projector processes on one store never apply an event twice. The reference batch size is 500 events.
+- Inside `sijill serve` the projector runs every few seconds and soon after the proxy records a turn (reference: every 2 s). `sijill project` runs it once, until it has caught up.
 
 ### 9.3 Versions and generations
 
 - Every projection row carries a `generation`. `projection_state` names the active generation.
 - A **full rebuild** happens only when the projection's version changes (new code, prompt or model) or on `sijill project --rebuild`. It builds a new generation alongside the active one and switches over atomically when complete. Reads never see a half-built generation.
 - Old generations are deleted after the switch.
+- The reference build: set `building_generation` to one more than any generation in use, `building_version` to the code's version, `building_watermark` to 0 and `status` to `building`; process the whole log into the building generation in batches, advancing `building_watermark`; then, in one transaction, process any events that arrived meanwhile, copy the building fields into `active_generation`, `version` and `watermark`, clear them and set `status` to `active`. Rows and `provenance` of other generations are deleted afterwards.
+- An interrupted build resumes from `building_watermark` if `building_version` still matches the code; otherwise it starts over.
+- While a build runs, the active generation keeps serving but is not updated; its staleness (§9.5) shows the lag.
 
 ### 9.4 Model-derived outputs
 
@@ -482,6 +515,11 @@ v0.1 entity extractors: file paths, URLs, exception and error names, git branche
 - A derived row is **stale** when an event that would change it has arrived but has not yet been processed, or when a source event was redacted.
 - On redaction, the projector looks up affected rows in `provenance`, marks them stale, and recomputes them. Rows derived from redacted content MUST NOT be served (other than as stale placeholders without the redacted content) once the redaction commits.
 - Tools return `stale: true` for stale values rather than hiding them, so the model can decide to check L2.
+- Views compute staleness when read, against the projection's watermark:
+  - `v_facts.stale` is 1 for a fact invalidated by redaction, and for `project.current` while a `session_start` naming a project is past the `l0_facts` watermark. Note facts are never stale otherwise: a new note adds a fact without changing others.
+  - `v_sessions.title_stale` is `summary_stale` when the title comes from the summary, the rule-based title's redaction flag otherwise, and NULL when the session has no title.
+  - Entities have no staleness flag; a new event only adds entities, so they can lag but not be wrong.
+- The projector recomputes invalidated rows on its next run: a note fact whose note was redacted is deleted, `project.current` and session titles are recomputed from the remaining events.
 
 ### 9.6 Who triggers rebuilds *(informative)*
 
@@ -569,7 +607,7 @@ A backend conforms to Sijill 0.1 if it passes the conformance suite, which cover
 | Views | Every view and column in §5 exists with the documented meaning. |
 | Errors | Each error code produced in its documented situation. |
 | Redaction | Content gone from events, FTS and blobs; dependent derived rows invalidated. |
-| Staleness | Derived values report `stale` correctly before and after projection. |
+| Staleness | Derived values report `stale` correctly before and after projection: `project.current` is stale between a new `session_start` with a project and the next projector run, and current after it; a redacted note's fact and a redacted first message's title are stale placeholders without content until the projector runs, then the fact is gone and the title comes from the next message. |
 
 The proxy has its own suite: session prefix matching, no double-recording, divergence handling, tool injection rules, internal loop, budgets, streaming reassembly, L0 injection placement, fail-open, and no `Authorization` header in the log.
 

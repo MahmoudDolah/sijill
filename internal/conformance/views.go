@@ -18,7 +18,7 @@ func specViews() [][]string {
 		{"v_events", "event_id", "session_id", "seq", "ts", "actor", "kind", "name", "content", "content_truncated",
 			"parent_id", "tool_call_id", "is_error", "model"},
 		{"v_sessions", "session_id", "started_at", "last_event_at", "event_count", "client", "model", "project",
-			"title", "summary", "summary_stale"},
+			"title", "summary", "summary_stale", "title_stale"},
 		{"v_tool_calls", "call_event_id", "result_event_id", "session_id", "ts", "name", "arguments", "is_error",
 			"result_excerpt"},
 		{"v_feedback", "event_id", "session_id", "ts", "signal", "score", "target_event_id", "content"},
@@ -93,8 +93,8 @@ func testViews(t *testing.T, b Backend) {
 	})
 
 	t.Run("v_sessions", func(t *testing.T) {
-		got := row(t, `SELECT started_at, last_event_at, event_count, project, title, summary, summary_stale FROM v_sessions WHERE session_id = 's1'`)
-		if got != `["2026-12-01T10:00:00.000000Z","2026-12-01T10:00:07.000000Z",8,"sijill",null,null,null]` {
+		got := row(t, `SELECT started_at, last_event_at, event_count, project, title, summary, summary_stale, title_stale FROM v_sessions WHERE session_id = 's1'`)
+		if got != `["2026-12-01T10:00:00.000000Z","2026-12-01T10:00:07.000000Z",8,"sijill",null,null,null,null]` {
 			t.Errorf("s1 = %s", got)
 		}
 	})
@@ -118,6 +118,8 @@ func testViews(t *testing.T, b Backend) {
 		exec(t, b, `INSERT INTO l0_facts (generation, key, value, source_event_ids, as_of_event_id, updated_at) VALUES
 			(0, 'project.current', 'sijill', json_array(?), ?, 't'), (1, 'project.current', 'next', '[]', ?, 't')`, c.start, c.start, c.start)
 		exec(t, b, `INSERT INTO l1_entities VALUES (0, 'tool', 'bash', ?, 's1', 't'), (1, 'tool', 'other', ?, 's1', 't')`, c.call, c.call)
+		// As if the projector had processed the whole log; otherwise the session_start is still pending and the fact is stale (§9.5).
+		exec(t, b, `UPDATE projection_state SET watermark = (SELECT max(id) FROM events) WHERE projection = 'l0_facts'`)
 		if got := row(t, `SELECT key, value, as_of_event_id, stale, source_event_ids FROM v_facts`); got != fmt.Sprintf(`["project.current","sijill",%q,0,"[\"%s\"]"]`, c.start, c.start) {
 			t.Errorf("facts %s", got)
 		}

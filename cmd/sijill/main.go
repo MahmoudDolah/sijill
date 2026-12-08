@@ -43,7 +43,7 @@ func commands() map[string]command {
 		"query":    {"Run one read-only SQL SELECT against the views (memory_query)", tool("query")},
 		"import":   {"Import transcripts (claude-code)", importCmd},
 		"redact":   {"Redact events by id, session or time range", notImplemented("redact")},
-		"project":  {"Run the projector once, or rebuild a projection", notImplemented("project")},
+		"project":  {"Run the projector once, or rebuild a projection", projectCmd},
 		"doctor":   {"Check SQLite capabilities, schema version and integrity", doctor},
 	}
 }

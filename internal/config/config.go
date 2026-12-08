@@ -191,5 +191,11 @@ func (c Config) validate() error {
 	if b := c.Proxy.Budget; b.MaxCalls < 0 || b.MaxResultTokens < 0 || b.MaxSeconds < 0 {
 		errs = append(errs, errors.New("proxy.budget values must be >= 0"))
 	}
+	if sm := c.Projector.Summaries; sm.Enabled && (sm.Endpoint == "" || sm.Model == "") {
+		errs = append(errs, errors.New("projector.summaries.enabled needs projector.summaries.endpoint and .model"))
+	}
+	if c.Projector.Summaries.IdleMinutes < 0 {
+		errs = append(errs, errors.New("projector.summaries.idle_minutes must be >= 0"))
+	}
 	return errors.Join(errs...)
 }

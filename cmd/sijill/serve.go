@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/MahmoudDolah/sijill/internal/config"
@@ -37,20 +38,7 @@ func serveCmd(ctx context.Context, args []string, _, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "sijill serve: unexpected arguments %q\n", fs.Args())
 		return exitUsage
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		fmt.Fprintf(stderr, "sijill serve: %v\n", err)
-		return exitFailure
-	}
-	path, required := *configPath, *configPath != ""
-	if !required {
-		if path = os.Getenv("SIJILL_CONFIG"); path != "" {
-			required = true
-		} else {
-			path = filepath.Join(home, ".config", "sijill", "sijill.yaml")
-		}
-	}
-	cfg, err := config.Load(path, required, home, os.Getenv)
+	cfg, err := loadConfig(*configPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "sijill serve: config: %v\n", err)
 		return exitUsage
@@ -65,6 +53,24 @@ func serveCmd(ctx context.Context, args []string, _, stderr io.Writer) int {
 		return exitFailure
 	}
 	return exitOK
+}
+
+// loadConfig loads the named config file, else $SIJILL_CONFIG, else the
+// optional ~/.config/sijill/sijill.yaml (SPEC §12).
+func loadConfig(named string) (config.Config, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return config.Config{}, err
+	}
+	path, required := named, named != ""
+	if !required {
+		if path = os.Getenv("SIJILL_CONFIG"); path != "" {
+			required = true
+		} else {
+			path = filepath.Join(home, ".config", "sijill", "sijill.yaml")
+		}
+	}
+	return config.Load(path, required, home, os.Getenv)
 }
 
 // serve runs the proxy and admin listeners until ctx is done, then drains
@@ -135,15 +141,17 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, ready func(
 	}
 
 	// The projector keeps L0 and L1 current in the background (SPEC §9.6).
+	// Summaries run in their own loop: a model call can take a while, and the
+	// deterministic projections should not wait for it.
 	pctx, stopProjector := context.WithCancel(ctx)
-	projectorDone := make(chan struct{})
+	var projectors sync.WaitGroup
 	if st != nil && cfg.Projector.Enabled {
-		go func() {
-			defer close(projectorDone)
+		projectors.Go(func() { // WaitGroup.Go (Go 1.25) does the Add and Done
 			runProjector(pctx, projector.New(st, projector.Options{Logger: log}), projectorInterval, log)
-		}()
-	} else {
-		close(projectorDone)
+		})
+		if sm := newSummarizer(st, cfg, log); sm != nil {
+			projectors.Go(func() { runSummarizer(pctx, sm, summaryInterval, log) })
+		}
 	}
 
 	var serveErr error
@@ -163,7 +171,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, ready func(
 		errs = append(errs, fmt.Errorf("draining the recording queue: %w", err))
 	}
 	stopProjector()
-	<-projectorDone // before the deferred closers close the store
+	projectors.Wait() // before the deferred closers close the store
 	if _, dropped, failed := px.Stats(); dropped+failed > 0 {
 		log.Warn("some recording was lost", "dropped_writes", dropped, "failed_writes", failed)
 	}

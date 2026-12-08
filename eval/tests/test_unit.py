@@ -4,7 +4,7 @@ from pathlib import Path
 from sijill_eval import report
 from sijill_eval.ablations import a0_messages, estimate_tokens, memory_messages
 from sijill_eval.datasets import load_dogfood, lme_item, stratified
-from sijill_eval.judge import judge_prompt, parse_verdict
+from sijill_eval.judge import PROMPT_VERSION, judge_prompt, needs_judging, parse_verdict
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 
@@ -99,6 +99,20 @@ def test_judge_prompts_and_verdicts():
     assert "Rubric: a" in judge_prompt("single-session-preference", False, "q", "a", "r")
     assert "cannot be answered" in judge_prompt("multi-session", True, "q", "a", "r")
     assert parse_verdict("Yes.") and parse_verdict(" yes") and not parse_verdict("No")
+    # Version 2: refusals and generic preference answers are spelled out as wrong.
+    assert "not mentioned" in judge_prompt("single-session-user", False, "q", "a", "r")
+    assert "generic response" in judge_prompt("single-session-preference", False, "q", "a", "r")
+    assert "not mentioned" not in judge_prompt("multi-session", True, "q", "a", "r")
+
+
+def test_needs_judging():
+    cur = {"ablation": "A1", "judge_model": "j", "judge_prompt_version": PROMPT_VERSION}
+    assert not needs_judging(cur, "j")
+    assert needs_judging(cur, "other")
+    assert needs_judging({"ablation": "A1", "judge_model": "j"}, "j")  # older prompt
+    assert needs_judging({"ablation": "A1"}, "j")
+    assert not needs_judging({"ablation": "A1", "error": "boom"}, "j")
+    assert not needs_judging({"ablation": "A4"}, "j", ablations={"A0", "A1"})
 
 
 def test_report_summary():

@@ -238,7 +238,7 @@ Adapters MUST present these descriptions to the model (they MAY append, not repl
 
 Input: `{include?: ["store","facts","sessions","views","help"]}` (default: all).
 
-Output includes: store stats (`event_count`, `session_count`, `first_ts`, `last_ts`, `sijill_version`, `schema_version`); up to 20 L0 facts; the 10 most recent sessions with titles; the view catalog with column descriptions; a short search-syntax help string; and the caller's remaining budget (§6.8).
+Output includes: store stats (`event_count`, `session_count`, `first_ts`, `last_ts`, `sijill_version`, `schema_version`); up to 20 L0 facts; the 10 most recent sessions with titles (and summaries, when there are any; §9.4.1); the view catalog with column descriptions; a short search-syntax help string; and the caller's remaining budget (§6.8).
 
 ### 6.3 memory_search
 
@@ -508,9 +508,19 @@ An event yields at most 100 entities; duplicates within an event count once.
 
 ### 9.4 Model-derived outputs
 
-- Each output is keyed by `input_hash = sha256(projection name, projection version, model id, prompt version, ordered source event ids and their content hashes)` and cached in `llm_cache`. A rebuild reuses every cached output whose key is unchanged.
-- Model-derived projections call a configurable OpenAI-compatible endpoint (which may be the same local model).
-- Session summaries are produced when a session has been idle for a configurable period (default 15 min) or has ended.
+- Each output is keyed by `input_hash = sha256(projection name, projection version, model id, prompt version, ordered source event ids and their content hashes)` and cached in `llm_cache`, with one `llm_cache_sources` row per source event. A rebuild reuses every cached output whose key is unchanged, so a rebuild with an unchanged prompt and model makes no model calls.
+- Model-derived projections call a configurable OpenAI-compatible endpoint (which may be the same local model). The model is called outside any write transaction, so recording never waits for it.
+- A model-derived projection's version names its code, prompt and model (reference: `1/p1/<model>` for summaries), so changing the model or prompt rebuilds it (§9.3).
+- A failed model call, or a reply that cannot be parsed, is not cached. The item is retried on a later run (reference: after 10 minutes), and the projection's watermark does not advance while an item is left over.
+
+#### 9.4.1 Session summaries
+
+- **When:** a session is summarized once it has been idle for a configurable period (default 15 min, measured from `last_event_at`) or has a `session_end` event, and has at least one public message. It is summarized again, under the same rules, when it has newer events than its summary (`as_of_event_id` < the session's last event) or the summary was invalidated by a redaction.
+- **Input (reference):** the session's public, unredacted `message` and `tool_call` events in `seq` order, one line each: `[<actor>] <content>` for a message, `[tool call] <name> <arguments JSON>` for a tool call, whitespace collapsed and cut to 2,000 characters (arguments to 200), after a header line with the session's start time. When the lines exceed 24,000 characters, the first third and as much of the end as fits are kept, with a line saying how many events were left out. The source events are the events whose lines were kept; the content hash of each is the SHA-256 of its line, and the header is hashed with the projection version.
+- **Output:** a JSON object with `title` (cleaned and cut as in §9.1.3), `summary` (at most 1,200 characters) and `topics` (at most 8 strings of at most 40 characters). The reference prompt asks for a title of at most 10 words, a 2–4 sentence summary with the specifics someone might ask about later, and up to 5 topics. A reply without a non-empty `summary` is a failure.
+- **Provenance:** a summary's `provenance` rows and `llm_cache_sources` rows are its source events. A summary is not written if one of its source events was redacted after its input was read.
+- **Watermark:** summaries are per session, not per event. The watermark is the last log position at a run that left no due session unsummarized, so `lag` (§8.1.8) is 0 once every due session has a current summary; sessions that are not idle yet do not count as lag.
+- Summaries reach the model through `v_sessions` (`title`, `summary`) and as `summary` in the session objects of `memory_describe` and `memory_read` (§6).
 
 ### 9.5 Staleness and invalidation
 
@@ -645,7 +655,7 @@ Each runs on at least three open models of different sizes (small, medium, large
 Accuracy (using each benchmark's official scoring where one exists), memory tool calls per question, memory result tokens, total tokens, and wall-clock latency (p50, p95). Results are written as JSON lines with the full configuration, model, spec version and git SHA.
 
 - Memory tool calls and result tokens come from the proxy's response headers (§8.1.6 rule 6); total tokens from the response's summed `usage`.
-- When a benchmark's official judge cannot be used (for example LongMemEval's GPT-4o judge), the harness may use another model with the benchmark's judge prompts. Such results record the judge model and are labelled unofficial.
+- When a benchmark's official judge cannot be used (for example LongMemEval's GPT-4o judge), the harness may use another model with the benchmark's judge prompts. A smaller judge may need extra rules the official judge does not, such as stating that a refusal does not contain the answer; such rules only make the judge stricter and are documented with the harness. Such results record the judge model and the judge prompt version, and are labelled unofficial.
 - A0 sends the history directly to the model, newest sessions first until the context budget is used, formatted with session dates. A1 to A3 send only the question and the current date through the proxy.
 
 ---

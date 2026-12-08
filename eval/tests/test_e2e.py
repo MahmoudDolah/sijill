@@ -53,7 +53,10 @@ class FakeModel(BaseHTTPRequestHandler):
         FakeModel.requests.append(req)
         msgs = req["messages"]
         names = [t["function"]["name"] for t in req.get("tools", [])]
-        if msgs[-1]["role"] == "tool":
+        if msgs[0]["role"] == "system" and msgs[0]["content"].startswith("You write index entries"):
+            msg = {"role": "assistant", "content": json.dumps(
+                {"title": "Graduation", "summary": "The user graduated in Business Administration.", "topics": ["degree"]})}
+        elif msgs[-1]["role"] == "tool":
             msg = {"role": "assistant", "content": "From memory: " + msgs[-1]["content"][:2000]}
         elif "memory_search" in names:
             question = msgs[-1]["content"]
@@ -99,15 +102,18 @@ def test_run_all_ablations(sijill_bin, fake_model, tmp_path):
     })
     out = tmp_path / "res.jsonl"
     cfg = RunConfig(upstream=fake_model, model="fake", sijill=sijill_bin, context_tokens=4096)
-    run([item], ["A0", "A1", "A2", "A3"], cfg, out, {"subset": {}})
+    run([item], ["A0", "A1", "A2", "A3", "A4"], cfg, out, {"subset": {}})
     recs = {r["ablation"]: r for r in map(json.loads, out.read_text().splitlines())}
-    assert set(recs) == {"A0", "A1", "A2", "A3"}
+    assert set(recs) == {"A0", "A1", "A2", "A3", "A4"}
     for ab, r in recs.items():
         assert r["error"] is None, (ab, r["error"])
         assert r["spec_version"] and r["git_sha"] and r["config"]["ablation"]["id"] == ab
     assert recs["A0"]["memory_calls"] is None and recs["A0"]["sessions_kept"] == 1
     assert "Business Administration" in recs["A0"]["hypothesis"]
-    for ab in ("A1", "A2", "A3"):
+    summary_requests = [r for r in FakeModel.requests if r["messages"][0]["content"].startswith("You write index entries")]
+    assert len(summary_requests) == 1 and summary_requests[0]["response_format"] == {"type": "json_object"}
+    assert "Business Administration" in summary_requests[0]["messages"][-1]["content"]
+    for ab in ("A1", "A2", "A3", "A4"):
         r = recs[ab]
         assert r["memory_calls"] == 1 and r["memory_result_tokens"] > 0
         assert "Business Administration" in r["hypothesis"], r["hypothesis"]
@@ -119,6 +125,6 @@ def test_run_all_ablations(sijill_bin, fake_model, tmp_path):
     run([item], ["A0", "A1"], cfg, out, {"subset": {}})
     assert len(FakeModel.requests) == n
 
-    assert judge.judge_file(out, fake_model, "fake") == 4
+    assert judge.judge_file(out, fake_model, "fake") == 5
     rows = report.summarize(report.load([out]))
-    assert [r["accuracy"] for r in rows] == [1.0] * 4
+    assert [r["accuracy"] for r in rows] == [1.0] * 5

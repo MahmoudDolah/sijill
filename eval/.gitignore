@@ -1,0 +1,6 @@
+# Private dogfood questions and events (SPEC §14.1): never commit.
+data/private/*
+!data/private/.gitkeep
+# Downloaded datasets and scratch runs.
+data/downloads/
+runs/

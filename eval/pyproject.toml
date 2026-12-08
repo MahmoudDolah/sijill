@@ -1,0 +1,22 @@
+[project]
+name = "sijill-eval"
+version = "0.1.0"
+description = "Evaluation harness for Sijill (SPEC §14). Talks to the sijill binary over HTTP only."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+sijill-eval = "sijill_eval.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sijill_eval"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

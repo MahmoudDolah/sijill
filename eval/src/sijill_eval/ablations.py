@@ -14,6 +14,7 @@ class Ablation:
     memory: bool  # through the proxy with a store, or straight to the model
     projector: bool = False  # L1 (titles, entities) and L0 facts kept current
     inject_l0: bool = False
+    summaries: bool = False  # model-derived session summaries (SPEC §9.4.1), by the answering model
 
 
 ABLATIONS = {
@@ -23,6 +24,7 @@ ABLATIONS = {
         Ablation("A1", "L2 only: four tools, no L0, no L1", memory=True),
         Ablation("A2", "A1 + L1 (titles, entities)", memory=True, projector=True),
         Ablation("A3", "A2 + L0 injection", memory=True, projector=True, inject_l0=True),
+        Ablation("A4", "A3 + session summaries", memory=True, projector=True, inject_l0=True, summaries=True),
     )
 }
 

@@ -16,6 +16,7 @@ Python, managed with [uv](https://docs.astral.sh/uv/), standard library only. It
 | A1 | The question and the date through the proxy. Four memory tools; no L0, no projector. |
 | A2 | A1 plus the projector (session titles and entities, L1). |
 | A3 | A2 plus L0 injection. That is the `<sijill_memory>` block: known facts and a note about the memory tools. |
+| A4 | A3 plus model-derived session summaries (SPEC §9.4.1), written by the answering model before the question is asked. |
 
 LongMemEval histories have no notes and no projects, so they produce no L0 facts. On that benchmark, A3 differs from A2 only by the memory-tools note.
 
@@ -27,9 +28,9 @@ LongMemEval histories have no notes and no projects, so they produce no L0 facts
   - **questions:** `id`, `type`, `question`, `answer`, `question_date`, and `evidence` (the `source.ref` of each supporting event).
   - **Making the events file:** `sijill-eval export-dogfood --store <store.db> --out data/private/dogfood-events.jsonl` writes it from an imported store. It reads the store file read-only.
 
-## Reproducing the A0–A3 table for one model
+## Reproducing the A0–A4 table for one model
 
-You need Docker, the llama.cpp server image (`ghcr.io/ggml-org/llama.cpp:server-vulkan`; pass `--cpu` for no GPU) and GGUF files. One command builds sijill, starts llama.cpp, runs A0–A3, judges the answers and prints the table:
+You need Docker, the llama.cpp server image (`ghcr.io/ggml-org/llama.cpp:server-vulkan`; pass `--cpu` for no GPU) and GGUF files. One command builds sijill, starts llama.cpp, runs A0–A4, judges the answers and prints the table:
 
 ```bash
 make -C eval ablate MODEL=qwen3-4b GGUF=/path/Qwen3-4B-Q4_K_M.gguf \
@@ -38,6 +39,8 @@ make -C eval ablate MODEL=qwen3-4b GGUF=/path/Qwen3-4B-Q4_K_M.gguf \
 ```
 
 This writes `eval/results/<dataset>-<model>.jsonl` and a `.md` table next to it. A run that stops resumes where it left off.
+
+- **A4 is slow:** every session in a question's history is summarized first, which is one model call per session, and LongMemEval-S histories have about 48 sessions. On an 8 GB GPU, A4 takes several hours for 60 questions. Pass `ABLATIONS=A0,A1,A2,A3` to leave it out.
 
 - **Your own model server:** use `uv run sijill-eval ablate --upstream http://host:port/v1 ...` against any OpenAI-compatible server.
 - **Separate steps:** `run`, `judge` and `report` do the same work one step at a time.

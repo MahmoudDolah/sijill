@@ -45,7 +45,7 @@ def _add_data_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--per-type", type=int, default=10, help="LongMemEval items per question type (0 = all)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--limit", type=int, default=0, help="at most this many items (0 = no limit)")
-    p.add_argument("--ablations", default="A0,A1,A2,A3")
+    p.add_argument("--ablations", default="A0,A1,A2,A3,A4")
     p.add_argument("--context-tokens", type=int, default=16384, help="the model server's context size")
     p.add_argument("--sijill", default=str(repo_root() / "bin" / "sijill"))
 
@@ -138,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", help="also write the summary rows here")
     p.set_defaults(fn=cmd_report)
 
-    p = sub.add_parser("ablate", help="one command: run A0-A3 for one model, judge, print the table")
+    p = sub.add_parser("ablate", help="one command: run A0-A4 for one model, judge, print the table")
     _add_data_args(p)
     p.add_argument("--model", required=True, help="model name (the llama.cpp alias when --gguf is given)")
     p.add_argument("--gguf", help="start llama.cpp in Docker with this model file")

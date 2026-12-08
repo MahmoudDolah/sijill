@@ -70,10 +70,10 @@ Work top to bottom. Each milestone ends with its acceptance criteria passing in 
 
 ## M7 — Eval harness, first numbers
 
-- [ ] `eval/` Python project: loaders for LongMemEval-S and the dogfood set, ingest via `POST /sijill/v1/events` into a fresh store per run, runner that asks questions through the proxy, scorer per benchmark protocol.
-- [ ] Dogfood set: about 50 questions with reference answers and supporting event ids.
-- [ ] Ablations A0–A3 (§14.2) on at least two open model sizes; results as JSON lines with config, model, spec version and git SHA.
-- [ ] A short results note in `eval/results/README.md`.
+- [x] `eval/` Python project: loaders for LongMemEval-S and the dogfood set, ingest via `POST /sijill/v1/events` into a fresh store per run, runner that asks questions through the proxy, scorer per benchmark protocol.
+- [x] Dogfood set: about 50 questions with reference answers and supporting event ids.
+- [x] Ablations A0–A3 (§14.2) on at least two open model sizes; results as JSON lines with config, model, spec version and git SHA.
+- [x] A short results note in `eval/results/README.md`.
 
 **Done when:** one command reproduces the A0–A3 table for one model.
 

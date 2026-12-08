@@ -48,7 +48,9 @@ This writes `eval/results/<dataset>-<model>.jsonl` and a `.md` table next to it.
 
 ## Judging
 
-LongMemEval's official judge is GPT-4o. The harness asks one yes/no question per answer, following LongMemEval's per-type rules (off-by-one tolerance for temporal questions, the latest value for knowledge updates, a rubric for preferences, and abstention). With any other judge model, results are **unofficial**; each record names the judge it got.
+LongMemEval's official judge is GPT-4o. The harness asks one yes/no question per answer, following LongMemEval's per-type rules (off-by-one tolerance for temporal questions, the latest value for knowledge updates, a rubric for preferences, and abstention). With any other judge model, results are **unofficial**; each record names the judge it got and its `judge_prompt_version`.
+
+Prompt version 2 adds two rules for small local judges: an answer that says the information is missing (or asks the user for it) is wrong, and a generic answer that ignores the user's details fails a preference rubric. A Qwen3-8B judge passed many such answers under version 1, which flattered the no-memory baseline. `judge` re-judges any record with an older version; `--ablations A0,A1` limits it to some ablations.
 
 ## Results format
 

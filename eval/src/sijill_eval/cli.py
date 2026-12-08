@@ -69,7 +69,8 @@ def cmd_run(a) -> int:
 
 
 def cmd_judge(a) -> int:
-    n = judge_mod.judge_file(Path(a.results), a.upstream, a.judge_model)
+    abl = set(_ablations(a.ablations)) if a.ablations else None
+    n = judge_mod.judge_file(Path(a.results), a.upstream, a.judge_model, ablations=abl)
     print(f"judged {n} records")
     return 0
 
@@ -130,6 +131,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--results", required=True)
     p.add_argument("--upstream", required=True)
     p.add_argument("--judge-model", required=True)
+    p.add_argument("--ablations", help="only these, for example A0,A1 (default: all)")
     p.set_defaults(fn=cmd_judge)
 
     p = sub.add_parser("report", help="print the ablation table for results files")

@@ -655,7 +655,7 @@ Each runs on at least three open models of different sizes (small, medium, large
 Accuracy (using each benchmark's official scoring where one exists), memory tool calls per question, memory result tokens, total tokens, and wall-clock latency (p50, p95). Results are written as JSON lines with the full configuration, model, spec version and git SHA.
 
 - Memory tool calls and result tokens come from the proxy's response headers (§8.1.6 rule 6); total tokens from the response's summed `usage`.
-- When a benchmark's official judge cannot be used (for example LongMemEval's GPT-4o judge), the harness may use another model with the benchmark's judge prompts. Such results record the judge model and are labelled unofficial.
+- When a benchmark's official judge cannot be used (for example LongMemEval's GPT-4o judge), the harness may use another model with the benchmark's judge prompts. A smaller judge may need extra rules the official judge does not, such as stating that a refusal does not contain the answer; such rules only make the judge stricter and are documented with the harness. Such results record the judge model and the judge prompt version, and are labelled unofficial.
 - A0 sends the history directly to the model, newest sessions first until the context budget is used, formatted with session dates. A1 to A3 send only the question and the current date through the proxy.
 
 ---

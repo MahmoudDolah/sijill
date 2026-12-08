@@ -11,7 +11,7 @@ These are the first numbers from the harness: ablations A0–A3 (SPEC §14.2) on
 - **LongMemEval-S:** a stratified subset of 10 questions per question type, seed 0, so 60 questions. Each question runs against a fresh store holding only its own history (about 48 sessions).
 - **Dogfood:** 53 questions about 10 of the author's own coding-agent sessions (1,667 events). The questions and per-question results are private; only the aggregates below are published.
 - **Judge:** Qwen3-8B, using LongMemEval's per-type rules (paraphrased prompts), judge prompt version 2. These results are **unofficial**: the official judge is GPT-4o, and a small local judge is noisier.
-- **Re-judged:** every A0–A3 record was re-judged with prompt version 2 (see "The first judge was too lenient"). The answers themselves did not change; only the verdicts did. The 4B LongMemEval file is re-judged in place once the A4 run that appends to it ends; the 4B numbers below come from a copy of its A0–A3 records judged with version 2.
+- **Re-judged:** every A0–A3 record was re-judged with prompt version 2 (see "The first judge was too lenient"). The answers themselves did not change; only the verdicts did. The 8B and dogfood files were re-judged on CPU and the 4B LongMemEval file on GPU, with the same judge model and quantization; the two disagreed on one of 240 verdicts (a generic preference answer).
 - **Provenance:** spec version `0.1.0-draft`, git SHA `cc5c3c7`. The LongMemEval 4B run used `4a4ec97`, which differs only in `eval/README.md`.
 
 ## Reproducing
@@ -33,7 +33,7 @@ Full records: `longmemeval-s-qwen3-4b.jsonl` and `longmemeval-s-qwen3-8b.jsonl`.
 | A0: no memory, newest history that fits | 16.7% | 16.7% | – | 8,805 | 23.0 s |
 | A1: memory tools | **25.0%** | **30.0%** | 2.0 | 9,270 | 9.3 s |
 | A2: + projector (L1) | 21.7% | 28.1% (3 errors) | 1.8 | 8,429 | 6.6 s |
-| A3: + L0 injection | 22.0% (1 error) | 25.0% | 2.5 | 14,190 | 14.9 s |
+| A3: + L0 injection | 23.7% (1 error) | 25.0% | 2.5 | 14,190 | 14.9 s |
 
 Paired against A0, question by question (exact sign test, errors counted as wrong):
 
@@ -41,7 +41,7 @@ Paired against A0, question by question (exact sign test, errors counted as wron
 |---|---|---|---|---|---|---|
 | A1 | 2 | 7 | 0.18 | 3 | 11 | 0.057 |
 | A2 | 3 | 6 | 0.51 | 4 | 10 | 0.18 |
-| A3 | 3 | 6 | 0.51 | 4 | 9 | 0.27 |
+| A3 | 3 | 7 | 0.34 | 4 | 9 | 0.27 |
 
 By question type (8B / 4B):
 
@@ -50,7 +50,7 @@ By question type (8B / 4B):
 | knowledge-update | 10 / 10% | 30 / 20% | 20 / 20% | 20 / 10% |
 | multi-session | 10 / 20% | 10 / 10% | 11 / 10% | 10 / 10% |
 | single-session-assistant | 40 / 30% | 50 / 50% | 40 / 50% | 50 / 40% |
-| single-session-preference | 10 / 0% | 0 / 0% | 0 / 0% | 10 / 0% |
+| single-session-preference | 10 / 0% | 0 / 0% | 0 / 0% | 10 / 10% |
 | single-session-user | 20 / 30% | 50 / 40% | 50 / 30% | 30 / 30% |
 | temporal-reasoning | 10 / 10% | 40 / 30% | 50 / 20% | 30 / 44% |
 

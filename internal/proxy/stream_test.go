@@ -392,3 +392,24 @@ func TestStreamFailOpen(t *testing.T) {
 		t.Errorf("fail-open request: %d sent, last %s", len(sent), sent[len(sent)-1].body)
 	}
 }
+
+// TestStreamTurnIsolation: a streamed turn's memory calls do not see its
+// own question either (§8.1.3), and the next turn does.
+func TestStreamTurnIsolation(t *testing.T) {
+	e := newEnv(t, defaultOpts())
+	tool, followup := sseFile(t, "ollama", "stream-tool.sse"), sseFile(t, "ollama", "stream-followup.sse")
+	e.up.push(flushed(e, tool), followup)
+	if code, body := e.chat(streamReq("", streamUser), SessionHeader, "iso"); code != 200 {
+		t.Fatalf("status %d: %s", code, body)
+	}
+	if got := toolResults(t, e.up.requests()[1]); strings.Contains(got, "did we pick") || !strings.Contains(got, `"hits":[]`) {
+		t.Errorf("streamed turn sees its own question: %s", got)
+	}
+	e.up.push(flushed(e, tool), followup)
+	if code, _ := e.chat(streamReq("", `{"role":"user","content":"Another price column question."}`), SessionHeader, "other"); code != 200 {
+		t.Fatal(code)
+	}
+	if got := toolResults(t, e.up.requests()[3]); !strings.Contains(got, "did we pick") || strings.Contains(got, "Another") {
+		t.Errorf("next turn: %s", got)
+	}
+}

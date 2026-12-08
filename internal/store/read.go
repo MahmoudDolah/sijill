@@ -242,17 +242,19 @@ type SessionRef struct {
 	LastEventAt string  `json:"last_event_at"`
 	EventCount  int64   `json:"event_count"`
 	Project     *string `json:"project"`
+	// Summary is the model-derived summary (§9.4), omitted when there is none.
+	Summary *string `json:"summary,omitempty"`
 }
 
-const sessionColumns = `session_id, title, title_stale, started_at, last_event_at, event_count, project`
+const sessionColumns = `session_id, title, title_stale, started_at, last_event_at, event_count, project, summary`
 
 func scanSession(r rowScanner) (SessionRef, error) {
 	var (
-		ref            SessionRef
-		title, project sql.NullString
-		stale          sql.NullBool
+		ref                     SessionRef
+		title, project, summary sql.NullString
+		stale                   sql.NullBool
 	)
-	if err := r.Scan(&ref.SessionID, &title, &stale, &ref.StartedAt, &ref.LastEventAt, &ref.EventCount, &project); err != nil {
+	if err := r.Scan(&ref.SessionID, &title, &stale, &ref.StartedAt, &ref.LastEventAt, &ref.EventCount, &project, &summary); err != nil {
 		return SessionRef{}, err
 	}
 	if title.Valid {
@@ -263,6 +265,9 @@ func scanSession(r rowScanner) (SessionRef, error) {
 	}
 	if project.Valid {
 		ref.Project = &project.String
+	}
+	if summary.Valid {
+		ref.Summary = &summary.String
 	}
 	return ref, nil
 }

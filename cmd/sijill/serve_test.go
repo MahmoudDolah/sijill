@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -101,6 +102,28 @@ func TestServeRecordsAndDrains(t *testing.T) {
 	if title.String != "hello" {
 		t.Errorf("title %q, want the projector to have titled the session", title.String)
 	}
+	// Health reports the projector as caught up (§8.1.8).
+	var health struct {
+		Projections []struct {
+			Name string `json:"name"`
+			Lag  int64  `json:"lag"`
+		} `json:"projections"`
+	}
+	lags := map[string]int64{}
+	for deadline := time.Now().Add(3 * projectorInterval); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if err := json.Unmarshal([]byte(get(t, a+"/sijill/v1/health")), &health); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range health.Projections {
+			lags[p.Name] = p.Lag
+		}
+		if lag, ok := lags["l1_session_titles"]; ok && lag == 0 {
+			break
+		}
+	}
+	if lag, ok := lags["l1_session_titles"]; !ok || lag != 0 {
+		t.Errorf("health projections %+v, want l1_session_titles caught up", health.Projections)
+	}
 	stop() // shutdown drains the queue, so the turn is on disk afterwards
 
 	st, err := store.Open(context.Background(), path, store.Options{MustExist: true})
@@ -127,7 +150,7 @@ func TestServeWithoutStore(t *testing.T) {
 	if got := chat(t, p); !strings.Contains(got, `"hi"`) {
 		t.Errorf("chat without a store: %s", got)
 	}
-	if got := get(t, a+"/sijill/v1/health"); !strings.Contains(got, `"store":false`) {
+	if got := get(t, a+"/sijill/v1/health"); !strings.Contains(got, `"store":false`) || !strings.Contains(got, `"projections":[]`) {
 		t.Errorf("health: %s", got)
 	}
 }

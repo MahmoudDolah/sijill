@@ -393,6 +393,7 @@ When the model calls memory tools:
 4. If a response mixes memory and client tool calls, the proxy executes the memory calls and re-queries; it does not return a partial set of client calls. The assistant turn it appends carries only the memory calls, since the client calls have no results.
    Once the budget is exhausted, the calls that hit it get `budget_exhausted` results, and the next upstream request is sent without memory tools, so the model has to answer.
 5. All memory tool calls and results are recorded with `internal: true`.
+6. **Usage and memory accounting.** A non-streamed final response's `usage` has `prompt_tokens`, `completion_tokens` and `total_tokens` summed over all upstream rounds of the turn, as for streams (§8.1.7 rule 5); other usage fields come from the last round. When the memory tools were injected, a non-streamed response also carries `X-Sijill-Memory-Calls` (memory calls begun this turn, including any answered `budget_exhausted`) and `X-Sijill-Memory-Result-Tokens` (the result tokens charged to the turn's budget, §6.8). A streamed response does not carry them, because its headers are sent before the tool loop ends.
 
 #### 8.1.7 Streaming
 
@@ -422,6 +423,7 @@ The rules in detail:
 - Secret scrubbing (§11.1) runs before any write.
 - **Fail open (I4).** If the store is unavailable, or a memory tool fails with `unavailable` or `internal`, the proxy forwards the request without memory tools and L0, and the user's request still completes.
 - Upstream errors are returned to the client unchanged.
+- `GET /sijill/v1/health` (admin listener) returns `store` (whether memory is available), the recording queue counters `queued_writes`, `dropped_writes` and `failed_writes`, and `projections`: one object per projection with `name`, `version`, `status`, `generation`, `watermark` and `lag` (log positions not yet processed). A client that has just ingested events knows a projection has caught up when its `lag` is 0. `projections` is empty when the store is unavailable.
 
 ### 8.2 MCP server (planned, v0.2)
 
@@ -619,11 +621,11 @@ The eval harness (Python, `eval/`) is part of the project, so every claim about 
 
 ### 14.1 Datasets (v0.1)
 
-1. **Dogfood set.** The author's own coding-agent transcripts, imported with `source.ref`, plus about 50 hand-written questions, each with a reference answer and the event ids that support it.
+1. **Dogfood set.** The author's own coding-agent transcripts, imported with `source.ref`, plus about 50 hand-written questions, each with a reference answer and the events that support it. Supporting events are named by `source.ref`, because `event_id` is store-assigned and changes in every fresh store. The questions quote private transcripts, so they are kept out of the public repository; only the format and a synthetic example are published.
 2. **LongMemEval** (S first, then M).
 3. **BEAM** (100K first, then larger sizes).
 
-Each benchmark history is loaded through the ingest API with original timestamps, into a fresh store per run.
+Each benchmark history is loaded through the ingest API with original timestamps, into a fresh store per run. For LongMemEval, a run is one question under one configuration, since every question has its own history. A first run may use a fixed, seeded subset stratified by question type; the subset's size and seed are part of the recorded configuration.
 
 ### 14.2 Ablations
 
@@ -641,6 +643,10 @@ Each runs on at least three open models of different sizes (small, medium, large
 ### 14.3 Metrics
 
 Accuracy (using each benchmark's official scoring where one exists), memory tool calls per question, memory result tokens, total tokens, and wall-clock latency (p50, p95). Results are written as JSON lines with the full configuration, model, spec version and git SHA.
+
+- Memory tool calls and result tokens come from the proxy's response headers (§8.1.6 rule 6); total tokens from the response's summed `usage`.
+- When a benchmark's official judge cannot be used (for example LongMemEval's GPT-4o judge), the harness may use another model with the benchmark's judge prompts. Such results record the judge model and are labelled unofficial.
+- A0 sends the history directly to the model, newest sessions first until the context budget is used, formatted with session dates. A1 to A3 send only the question and the current date through the proxy.
 
 ---
 

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -124,6 +125,7 @@ type env struct {
 	front  *httptest.Server
 	path   string
 	logBuf *syncBuffer
+	header http.Header // the last chat response's headers
 }
 
 type syncBuffer struct {
@@ -204,6 +206,7 @@ func (e *env) chat(body string, headers ...string) (int, string) {
 	}
 	defer resp.Body.Close()
 	out, _ := io.ReadAll(resp.Body)
+	e.header = resp.Header
 	if err := e.srv.Flush(context.Background()); err != nil {
 		e.t.Fatal(err)
 	}
@@ -456,6 +459,9 @@ func TestMemoryLoop(t *testing.T) {
 	e := newEnv(t, defaultOpts())
 	e.up.push(answer(t, "prc_v2."))
 	e.chat(req(sys, user1)) // something to find
+	if got := e.header.Get("X-Sijill-Memory-Calls"); got != "0" {
+		t.Errorf("memory calls header %q on a turn without calls", got)
+	}
 
 	e.up.push(
 		calls(t, call{"m1", "memory_search", `{"query":"price column"}`}),
@@ -464,6 +470,27 @@ func TestMemoryLoop(t *testing.T) {
 	code, body := e.chat(req(`{"role":"user","content":"What did we decide about prices?"}`))
 	if code != 200 || !strings.Contains(body, "Earlier we chose prc_v2.") || strings.Contains(body, "memory_search") {
 		t.Fatalf("client got %d %s", code, body)
+	}
+	// Usage is summed over both rounds (tool.json 316 + plain.json 19 tokens),
+	// and the headers report the call and the result tokens it was charged.
+	var got struct {
+		Usage struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+			TotalTokens      int `json:"total_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
+	if u := got.Usage; u.PromptTokens != 286+17 || u.CompletionTokens != 30+2 || u.TotalTokens != 316+19 {
+		t.Errorf("usage %+v, want sums over both rounds", u)
+	}
+	if c := e.header.Get("X-Sijill-Memory-Calls"); c != "1" {
+		t.Errorf("memory calls header %q, want 1", c)
+	}
+	if n, err := strconv.Atoi(e.header.Get("X-Sijill-Memory-Result-Tokens")); err != nil || n <= 0 {
+		t.Errorf("memory result tokens header %q", e.header.Get("X-Sijill-Memory-Result-Tokens"))
 	}
 	sent := e.up.requests()
 	second := sentMessages(t, sent[2])

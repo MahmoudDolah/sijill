@@ -70,6 +70,13 @@ func (b *TurnBudget) End(resultBytes int, elapsed time.Duration) {
 	b.wall += elapsed
 }
 
+// Used reports the calls begun and the result tokens charged so far.
+func (b *TurnBudget) Used() (calls, resultTokens int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.calls, b.tokens
+}
+
 // Remaining implements Budget.
 func (b *TurnBudget) Remaining() Remaining {
 	b.mu.Lock()

@@ -2,6 +2,9 @@
 
 ## 0.1.0-draft — 2026-12-06
 
+- §8.1.6: a non-streamed response's `usage` is summed over all upstream rounds, as for streams; new response headers `X-Sijill-Memory-Calls` and `X-Sijill-Memory-Result-Tokens` report memory use per turn.
+- §8.1.8: defined `GET /sijill/v1/health`, including per-projection `lag`, so a client can tell when the projector has caught up with what it ingested.
+- §14: the dogfood set names supporting events by `source.ref` and stays out of the public repository; LongMemEval runs are per question and may use a seeded stratified subset; how metrics are measured, the A0 history format, and unofficial judges.
 - §9.1: projections read only public, unredacted events. Defined the reference entity rules per type (§9.1.1), the L0 fact rules (`note:<event_id>`, `project.current`; §9.1.2) and a new deterministic projection, `l1_session_titles` (§9.1.3), so sessions have titles with summaries off.
 - §5: `v_sessions.title` falls back to the rule-based title; new column `title_stale`.
 - §9.2, §9.3: batches re-read the watermark in their transaction; the reference build, switch, cleanup and resume steps.

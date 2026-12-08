@@ -88,14 +88,10 @@ type clientStream struct {
 	id, created json.RawMessage // from the first upstream chunk
 	model       json.RawMessage // the latest upstream chunk's
 
-	sawUsage  bool
-	usage     map[string]json.RawMessage // the last round's
-	usageSums [3]int64                   // prompt, completion, total, over all rounds
+	usage usageSum
 
 	text strings.Builder // every content delta sent
 }
-
-var usageKeys = [3]string{"prompt_tokens", "completion_tokens", "total_tokens"}
 
 func newClientStream(w http.ResponseWriter) *clientStream {
 	return &clientStream{w: w, rc: http.NewResponseController(w)} // a ResponseController reaches Flush through wrappers
@@ -140,20 +136,6 @@ func (c *clientStream) modelName() string {
 	var s string
 	_ = json.Unmarshal(c.model, &s)
 	return s
-}
-
-func (c *clientStream) absorbUsage(raw json.RawMessage) {
-	var u map[string]json.RawMessage
-	if json.Unmarshal(raw, &u) != nil || u == nil {
-		return
-	}
-	c.sawUsage, c.usage = true, u
-	for i, k := range usageKeys {
-		var n int64
-		if json.Unmarshal(u[k], &n) == nil {
-			c.usageSums[i] += n
-		}
-	}
 }
 
 // pump forwards one upstream stream to the client (§8.1.7 rules 1, 2 and
@@ -223,7 +205,7 @@ func (c *clientStream) rewrite(round int, chunk map[string]json.RawMessage, call
 	}
 	if u, ok := chunk["usage"]; ok {
 		if !isNull(u) {
-			c.absorbUsage(u)
+			c.usage.add(u)
 		}
 		delete(chunk, "usage")
 		changed = true
@@ -352,14 +334,7 @@ func (c *clientStream) finish(client []toolCall, finish json.RawMessage) {
 		}
 	}
 	c.send(c.chunk([]any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": finish}}, nil))
-	if c.sawUsage {
-		u := make(map[string]json.RawMessage, len(c.usage))
-		for k, v := range c.usage {
-			u[k] = v
-		}
-		for i, k := range usageKeys {
-			u[k] = mustJSON(c.usageSums[i])
-		}
+	if u := c.usage.total(); u != nil {
 		c.send(c.chunk([]any{}, u))
 	}
 	c.send(doneEvent)

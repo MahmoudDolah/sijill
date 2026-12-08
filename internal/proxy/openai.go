@@ -109,4 +109,5 @@ type chatResponse struct {
 		Message      json.RawMessage `json:"message"`
 		FinishReason *string         `json:"finish_reason"`
 	} `json:"choices"`
+	Usage json.RawMessage `json:"usage"`
 }

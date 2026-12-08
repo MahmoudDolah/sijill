@@ -31,9 +31,10 @@ spec-check:
 	python3 spec/checks/test_ddl.py spec/schemas/sqlite.sql
 	uv run --no-project --with jsonschema python spec/checks/check_spec.py .
 
-# The eval harness (eval/, Python + uv) arrives in M7.
+# The eval harness (eval/, Python + uv). `make eval` runs its tests; see
+# eval/README.md for reproducing results (make -C eval ablate ...).
 eval:
-	@if [ -d eval ]; then $(MAKE) -C eval; else echo "eval: no harness yet (eval/ arrives in M7)"; fi
+	$(MAKE) -C eval
 
 tools: $(GOLANGCI_LINT)
 

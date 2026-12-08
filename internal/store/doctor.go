@@ -123,19 +123,30 @@ func integrityCheck(ctx context.Context, s *Store) (string, error) {
 }
 
 func (s *Store) projections(ctx context.Context, r *Report) error {
+	ps, err := s.Projections(ctx)
+	if err != nil {
+		return fmt.Errorf("doctor: %w", err)
+	}
+	r.Projections = ps
+	return nil
+}
+
+// Projections returns every projection's state and lag (SPEC §8.1.8 health).
+func (s *Store) Projections(ctx context.Context) ([]ProjectionStatus, error) {
 	rows, err := s.writer.QueryContext(ctx, `SELECT projection, version, status, active_generation, watermark,
 		(SELECT coalesce(max(id), 0) FROM events) - watermark
 		FROM projection_state ORDER BY projection`)
 	if err != nil {
-		return fmt.Errorf("doctor: projections: %w", err)
+		return nil, fmt.Errorf("projections: %w", err)
 	}
 	defer rows.Close()
+	var out []ProjectionStatus
 	for rows.Next() {
 		var p ProjectionStatus
 		if err := rows.Scan(&p.Name, &p.Version, &p.Status, &p.Generation, &p.Watermark, &p.Lag); err != nil {
-			return err
+			return nil, err
 		}
-		r.Projections = append(r.Projections, p)
+		out = append(out, p)
 	}
-	return rows.Err()
+	return out, rows.Err()
 }

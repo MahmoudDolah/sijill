@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -117,6 +118,7 @@ func (t *turn) run(w http.ResponseWriter) {
 	}
 
 	budget := tools.NewTurnBudget(s.opts.Budget)
+	var usage usageSum
 	toolsOn := inject
 	maxRounds := s.opts.Budget.Calls + 2
 	for round := 0; ; round++ {
@@ -136,6 +138,7 @@ func (t *turn) run(w http.ResponseWriter) {
 			writeResponse(w, rep) // upstream errors reach the client unchanged
 			return
 		}
+		usage.add(cr.Usage)
 		am, err := parseMessage(cr.Choices[0].Message)
 		if err != nil {
 			writeResponse(w, rep)
@@ -151,6 +154,14 @@ func (t *turn) run(w http.ResponseWriter) {
 			}
 		}
 		if len(memCalls) == 0 {
+			if round > 0 {
+				rep.body = withUsage(rep.body, usage.total())
+			}
+			if inject {
+				calls, tokens := budget.Used()
+				w.Header().Set("X-Sijill-Memory-Calls", strconv.Itoa(calls))
+				w.Header().Set("X-Sijill-Memory-Result-Tokens", strconv.Itoa(tokens))
+			}
 			writeResponse(w, rep)
 			t.recordResponse(am, cr.Model)
 			return
@@ -250,4 +261,22 @@ func errorCode(out json.RawMessage) string {
 		return e.Error.Code
 	}
 	return ""
+}
+
+// withUsage replaces a response body's usage with the turn's summed usage
+// (§8.1.6 rule 6). The body is returned unchanged if it cannot be re-encoded.
+func withUsage(body []byte, usage map[string]json.RawMessage) []byte {
+	if usage == nil {
+		return body
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(body, &m) != nil {
+		return body
+	}
+	m["usage"] = mustJSON(usage)
+	out, err := json.Marshal(m)
+	if err != nil {
+		return body
+	}
+	return out
 }

@@ -14,6 +14,7 @@ import (
 type Ingester interface {
 	ParseEvents(data []byte) ([]store.Event, error)
 	Append(ctx context.Context, events []store.Event) ([]store.AppendResult, error)
+	Projections(ctx context.Context) ([]store.ProjectionStatus, error)
 }
 
 // AdminHandler serves /sijill/v1/* (SPEC §7.1, §8.1.8). It belongs on its
@@ -55,10 +56,20 @@ func AdminHandler(st Ingester, proxy *Server) http.Handler {
 			adminError(w, http.StatusInternalServerError, "internal", "append failed")
 		}
 	})
-	mux.HandleFunc("GET /sijill/v1/health", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /sijill/v1/health", func(w http.ResponseWriter, r *http.Request) {
 		queued, dropped, failed := proxy.Stats()
+		projections := []store.ProjectionStatus{}
+		if st != nil {
+			ps, err := st.Projections(r.Context())
+			if err != nil {
+				adminError(w, http.StatusServiceUnavailable, "unavailable", "store unavailable")
+				return
+			}
+			projections = append(projections, ps...)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"store": st != nil, "queued_writes": queued, "dropped_writes": dropped, "failed_writes": failed,
+			"projections": projections,
 		})
 	})
 	return mux

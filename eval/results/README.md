@@ -1,6 +1,6 @@
-# First results (M7)
+# First results (M7, M8)
 
-These are the first numbers from the harness: ablations A0–A3 (SPEC §14.2) on two small open models. They are a baseline to measure later changes against. With the corrected judge (prompt version 2, below), memory tools beat the no-memory baseline in every comparison: by 13 points for 8B on LongMemEval and 8 for 4B. The 8B gain is close to significant on 60 questions; the 4B gain is not.
+These are the first numbers from the harness: ablations A0–A4 (SPEC §14.2) on two small open models. They are a baseline to measure later changes against. With the corrected judge (prompt version 2, below), memory tools beat the no-memory baseline in every comparison: by 13 points for 8B on LongMemEval and 8 for 4B. The 8B gain is close to significant on 60 questions; the 4B gain is not. Session summaries (A4, M8) do not add to that yet.
 
 ## Setup
 
@@ -12,7 +12,8 @@ These are the first numbers from the harness: ablations A0–A3 (SPEC §14.2) on
 - **Dogfood:** 53 questions about 10 of the author's own coding-agent sessions (1,667 events). The questions and per-question results are private; only the aggregates below are published.
 - **Judge:** Qwen3-8B, using LongMemEval's per-type rules (paraphrased prompts), judge prompt version 2. These results are **unofficial**: the official judge is GPT-4o, and a small local judge is noisier.
 - **Re-judged:** every A0–A3 record was re-judged with prompt version 2 (see "The first judge was too lenient"). The answers themselves did not change; only the verdicts did. The 8B and dogfood files were re-judged on CPU and the 4B LongMemEval file on GPU, with the same judge model and quantization; the two disagreed on one of 240 verdicts (a generic preference answer).
-- **Provenance:** spec version `0.1.0-draft`, git SHA `cc5c3c7`. The LongMemEval 4B run used `4a4ec97`, which differs only in `eval/README.md`.
+- **Provenance:** spec version `0.1.0-draft`, git SHA `cc5c3c7` for A0–A3. The LongMemEval 4B run used `4a4ec97`, which differs only in `eval/README.md`. A4 ran later, at `e36031c` (4B, resumed at `8bc9f8e`) and `088ae7e` (8B); those commits change only the eval judge and results after the summaries were added in `ed94d75`. A4 was judged with prompt version 2 directly.
+- **A4 summaries** are written by the answering model itself, through the same llama.cpp server, so each model summarizes its own history.
 
 ## Reproducing
 
@@ -22,7 +23,7 @@ make -C eval ablate MODEL=qwen3-4b GGUF=/path/Qwen3-4B-Q4_K_M.gguf \
     DATA=/path/longmemeval_s_cleaned.json
 ```
 
-Each LongMemEval model takes about an hour on this GPU: 240 runs, then judging.
+Each LongMemEval model takes about an hour on this GPU for A0–A3 (240 runs, then judging). A4 also has the model summarize every session before each question, which makes it several times slower.
 
 ## LongMemEval-S, 60 questions
 
@@ -34,6 +35,7 @@ Full records: `longmemeval-s-qwen3-4b.jsonl` and `longmemeval-s-qwen3-8b.jsonl`.
 | A1: memory tools | **25.0%** | **30.0%** | 2.0 | 9,270 | 9.3 s |
 | A2: + projector (L1) | 21.7% | 28.1% (3 errors) | 1.8 | 8,429 | 6.6 s |
 | A3: + L0 injection | 23.7% (1 error) | 25.0% | 2.5 | 14,190 | 14.9 s |
+| A4: + session summaries | 20.7% (2 errors) | 27.1% (1 error) | 2.3 | 13,431 | 15.5 s |
 
 Paired against A0, question by question (exact sign test, errors counted as wrong):
 
@@ -42,19 +44,24 @@ Paired against A0, question by question (exact sign test, errors counted as wron
 | A1 | 2 | 7 | 0.18 | 3 | 11 | 0.057 |
 | A2 | 3 | 6 | 0.51 | 4 | 10 | 0.18 |
 | A3 | 3 | 7 | 0.34 | 4 | 9 | 0.27 |
+| A4 | 4 | 6 | 0.75 | 5 | 11 | 0.21 |
+
+A4 against A3, the same setup without summaries: 4B loses 3 and gains 1, 8B loses 2 and gains 3.
 
 By question type (8B / 4B):
 
-| Question type | A0 | A1 | A2 | A3 |
-|---|---|---|---|---|
-| knowledge-update | 10 / 10% | 30 / 20% | 20 / 20% | 20 / 10% |
-| multi-session | 10 / 20% | 10 / 10% | 11 / 10% | 10 / 10% |
-| single-session-assistant | 40 / 30% | 50 / 50% | 40 / 50% | 50 / 40% |
-| single-session-preference | 10 / 0% | 0 / 0% | 0 / 0% | 10 / 10% |
-| single-session-user | 20 / 30% | 50 / 40% | 50 / 30% | 30 / 30% |
-| temporal-reasoning | 10 / 10% | 40 / 30% | 50 / 20% | 30 / 44% |
+| Question type | A0 | A1 | A2 | A3 | A4 |
+|---|---|---|---|---|---|
+| knowledge-update | 10 / 10% | 30 / 20% | 20 / 20% | 20 / 10% | 30 / 0% |
+| multi-session | 10 / 20% | 10 / 10% | 11 / 10% | 10 / 10% | 10 / 10% |
+| single-session-assistant | 40 / 30% | 50 / 50% | 40 / 50% | 50 / 40% | 50 / 40% |
+| single-session-preference | 10 / 0% | 0 / 0% | 0 / 0% | 10 / 10% | 10 / 10% |
+| single-session-user | 20 / 30% | 50 / 40% | 50 / 30% | 30 / 30% | 30 / 30% |
+| temporal-reasoning | 10 / 10% | 40 / 30% | 50 / 20% | 30 / 44% | 33 / 38% |
 
 ## Dogfood, 53 questions (aggregates only)
+
+A4 has not been run on dogfood yet.
 
 | Ablation | 4B accuracy | 8B accuracy | 8B memory calls | 8B total tokens | 8B latency p50 |
 |---|---|---|---|---|---|
@@ -79,19 +86,25 @@ By question type (8B / 4B):
 4. **The model finds its own question.** The proxy records the question being asked, dated with the wall clock (2026) while the history is dated 2023, and search returns it. With the projector, the question even becomes that session's title. 3–11 answers per ablation quote the question back, and almost none are right. This is a proxy bug, not only an eval artifact: the in-flight turn should not be a search result.
 5. **Where memory does not help yet:**
    - **Preference questions:** no memory ablation calls a tool on any of the 10, on either model. The model gives generic advice instead.
-   - **Multi-session questions:** one search finds one session, and the model answers from it. Summaries (M8) or a search plan that gathers across sessions are needed.
+   - **Multi-session questions:** one search finds one session, and the model answers from it. Summaries (A4) did not change this: still 1 of 10 on both models. A search plan that gathers across sessions is the next thing to try.
    - **SQL on 4B:** the 4B model writes `memory_query` SQL against views that do not exist and hits the 8-call budget 6–8 times per ablation; those answers are almost never right.
 6. **A3 does not help on LongMemEval.**
    - That benchmark has no notes, so A3 adds only the two-line memory note. That note makes the 8B model use more tools: 2.5 calls instead of 1.8, and 14k tokens instead of 8k.
    - On dogfood, A3 is the best ablation for 8B and the worst for 4B. That is not a consistent effect; the wording of the note is worth testing.
-7. **Errors (6 of 904 records).** They count as failures and are left out of the accuracy above.
+7. **Errors (6 of 904 A0–A3 records; 3 of 120 A4 questions).** They count as failures and are left out of the accuracy above.
    - **Context overflow (4).** Results within the 12,000-token budget, plus the prompt and tool definitions, exceeded the 16k context: 16.8k–23.9k actual tokens. The budget is counted with sijill's token estimate, which runs low against Qwen's tokenizer, and it does not depend on the upstream context size. A follow-up should make the result budget a fraction of the model's context, and leave headroom for estimation error.
    - **Malformed tool-call JSON (2).** Twice, a model wrote a `memory_query` argument with an unterminated SQL string. llama.cpp answered with HTTP 500 instead of returning the text, and the proxy passed the error through. No retry from sijill can fix this; it is a model and server limit.
+   - **A4:** one 4B question hit the malformed JSON twice, one 4B question timed out waiting for the projector to summarize its history, and one 8B question overflowed the context.
 8. **Retrieval quality is the next thing to measure.** In sampled misses, the model often searched once with the question's wording, got a similar but wrong session (or its own question), and stopped, or found the right session and answered from the snippet without reading it. The scent index (L1 titles, entities) did not improve accuracy (A2 against A1).
+9. **Session summaries (A4) do not help yet.**
+   - 8B A4 scores 27.1%, between A3 and A1. Against A3 it gains 3 questions and loses 2; 4B A4 gains 1 and loses 3. Neither is distinguishable from noise.
+   - Both models wrote the summaries themselves, and these numbers were recorded before the self-retrieval fix (point 4), so the model can still find its own question first. We have not yet read the summaries to judge their quality.
+   - A4 costs a summary call per session at ingest. It is worth re-measuring once self-retrieval is fixed, and with summaries from a stronger model.
 
 ## Caveats
 
 - 60 and 53 questions, one seed, temperature 0: treat differences under about 10 points as noise, and look at the paired counts rather than the totals.
 - The judge is an 8B model, and the 8B runs judge themselves. Version 2 still passed one generic preference answer in a spot check, so preference scores remain noisy.
 - The re-judge ran the same judge model and quantization on CPU rather than on the GPU.
+- A resumed run keeps the failed record of a question it retried, so the A4 `.md` tables show 3 errors for 2 questions (4B) and 2 for 1 (8B). The accuracy above counts each question once.
 - A0 sees only the newest history that fits 16k tokens. That is about an eighth of a LongMemEval-S history, so A0 is a weak baseline on purpose: it is what a small local model would get without memory.

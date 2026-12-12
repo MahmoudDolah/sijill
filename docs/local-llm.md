@@ -8,6 +8,17 @@ client  ──►  sijill serve (127.0.0.1:8787)  ──►  model server (127.0
                     └── ~/.local/share/sijill/sijill.db
 ```
 
+The four tools:
+
+| Tool | What the model uses it for |
+|---|---|
+| `memory_describe` | An overview: how much is stored, recent sessions with their titles, known facts, and the SQL views it can query. |
+| `memory_search` | Full-text search over past messages, tool calls and results. Returns snippets with event ids. |
+| `memory_read` | Reads whole events by id, or a window of events around one, after a search hit. |
+| `memory_query` | One read-only SQL `SELECT` over the memory views, for counts, filters and "latest value of X" questions. |
+
+None of them can write. The model can't change or delete what's stored.
+
 This guide covers building Sijill, running it in front of llama.cpp, configuring it, and checking that memory works. The behavior it describes is specified in [`spec/SPEC.md`](../spec/SPEC.md) (§8.1 for the proxy, §12 for the config).
 
 ## What you need
@@ -80,7 +91,22 @@ curl -s http://127.0.0.1:8787/v1/chat/completions \
   -d '{"model": "qwen3-8b", "messages": [{"role": "user", "content": "My cat is called Pistachio."}]}'
 ```
 
-Only `POST /v1/chat/completions` gets memory, streamed or not. `GET /v1/models` and everything else under `/v1/` pass through unrecorded.
+From Python, with the `openai` package:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8787/v1", api_key="unused")
+reply = client.chat.completions.create(
+    model="qwen3-8b",
+    messages=[{"role": "user", "content": "My cat is called Pistachio."}],
+)
+print(reply.choices[0].message.content)
+```
+
+Clients that insist on an API key can send any value when the model server doesn't check one, as llama.cpp doesn't unless started with `--api-key`. If yours does check, the client's key goes through Sijill unchanged.
+
+Only `POST /v1/chat/completions` gets memory, streamed or not. `GET /v1/models` and everything else under `/v1/` pass through unrecorded. Memory tool calls happen inside Sijill: the client only sees the final answer, never the tool calls.
 
 ### Sessions
 
@@ -107,7 +133,7 @@ curl -si http://127.0.0.1:8787/v1/chat/completions \
   | grep -i '^x-sijill-memory'
 ```
 
-A non-streamed response carries `X-Sijill-Memory-Calls` (memory tool calls made this turn) and `X-Sijill-Memory-Result-Tokens`. If calls is 0, the model answered without looking: see [troubleshooting](#troubleshooting).
+A non-streamed response carries `X-Sijill-Memory-Calls` (memory tool calls made this turn) and `X-Sijill-Memory-Result-Tokens`. A streamed response doesn't, because its headers go out before the tool calls happen. If calls is 0, the model answered without looking: see [troubleshooting](#troubleshooting).
 
 The wording matters with small models. With Qwen3-4B, "What is my cat called?" got no memory calls and the answer "I don't have information about your cat's name". The question above, which says the answer is in an earlier conversation, got two calls and the right answer.
 
@@ -125,7 +151,9 @@ Each takes `--json` to print the exact result the model would get.
 
 Sijill reads `~/.config/sijill/sijill.yaml` if it exists. `--config <file>` or `SIJILL_CONFIG=<file>` names another file, which must then exist. Unknown keys are errors, so a typo doesn't fall back to a default silently.
 
-Every key can also be set by an environment variable: `SIJILL_` plus the key path in upper case, joined by underscores. `proxy.upstream` is `SIJILL_PROXY_UPSTREAM`, and `proxy.budget.max_calls` is `SIJILL_PROXY_BUDGET_MAX_CALLS`. Environment variables win over the file.
+Every key can also be set by an environment variable: `SIJILL_` plus the key path in upper case, joined by underscores. `proxy.upstream` is `SIJILL_PROXY_UPSTREAM`, and `proxy.budget.max_calls` is `SIJILL_PROXY_BUDGET_MAX_CALLS`. A list takes comma-separated values, so `scrub.extra_patterns` is `SIJILL_SCRUB_EXTRA_PATTERNS`, though a pattern containing a comma has to go in the file. Environment variables win over the file.
+
+`serve` and the CLI commands read the same config, so they open the same store. The store path is, in order: `SIJILL_STORE_PATH`, `store.path` from the file, `$XDG_DATA_HOME/sijill/sijill.db`, then `~/.local/share/sijill/sijill.db`. Each CLI command's `--db` flag overrides all of these.
 
 The full file with its defaults:
 
@@ -157,20 +185,20 @@ telemetry:
 
 | Key | Meaning |
 |---|---|
-| `store.path` | The SQLite store. The CLI commands use the same path, from `SIJILL_STORE_PATH` or `--db`. |
+| `store.path` | The SQLite store. Unset, it's under `$XDG_DATA_HOME` if that's set, else `~/.local/share`. |
 | `proxy.listen` | Where clients connect. Keep it on loopback unless you've put something in front of it: anyone who can reach it can read the memory through the model. |
 | `proxy.upstream` | The model server's base URL, ending in `/v1`. |
 | `proxy.inject_tools` | Add the four memory tools to each chat request. Off means recording only. |
-| `proxy.inject_l0` | Add a `<sijill_memory>` block to the system prompt: known facts (from notes and projects) and a short note that the memory tools exist. |
+| `proxy.inject_l0` | Add a `<sijill_memory>` block to the system prompt: a short note that the memory tools exist, and any known facts. Facts come from notes, which the proxy never creates: see [adding notes](#adding-notes). |
 | `proxy.l0_max_tokens` | Size cap for that block. |
 | `proxy.budget.max_calls` | Memory tool calls per turn. After that the model must answer. |
 | `proxy.budget.max_result_tokens` | Total tool-result tokens per turn. |
 | `proxy.budget.max_seconds` | Wall-clock time per turn spent in memory tools. |
 | `proxy.queue_size` | Pending writes held in memory. When the queue is full, writes are dropped and counted (`dropped_writes` in health) rather than slowing the client. |
 | `admin.listen` | The admin API (`/sijill/v1/health`, ingest). Loopback by default. |
-| `projector.enabled` | Run the projector, which derives session titles, entities and L0 facts from the log. |
+| `projector.enabled` | Run the projector, which derives session titles, entities and L0 facts from the log. Summaries need it on too. |
 | `projector.summaries.*` | Model-written session summaries: see below. |
-| `scrub.extra_patterns` | Extra regular expressions for secrets to remove before anything is written, on top of the built-in ones. |
+| `scrub.extra_patterns` | Extra regular expressions (Go syntax) for secrets to remove before anything is written, on top of the built-in ones: see [privacy](#privacy-and-your-data). |
 | `telemetry.otlp_endpoint` | Reserved for OpenTelemetry export, which isn't implemented yet. |
 
 ### Budgets and context size
@@ -181,7 +209,7 @@ Small models sometimes keep calling tools without making progress, so `max_calls
 
 ### Session summaries
 
-With summaries on, the projector asks a model for a short title and summary of each session once it's been idle for `idle_minutes` (at least 1) or has ended. They appear in `memory_describe`'s recent sessions and in `v_sessions`, so the model can pick the right session without searching. The model's title replaces the default one, which is the session's first message.
+With summaries on (and `projector.enabled`, the default), the projector asks a model for a short title and summary of each session once it's been idle for `idle_minutes` (at least 1) or has ended. They appear in `memory_describe`'s recent sessions and in `v_sessions`, so the model can pick the right session without searching. The model's title replaces the default one, which is the session's first message.
 
 ```yaml
 projector:
@@ -210,6 +238,73 @@ bin/sijill import claude-code
 
 With no path it reads `~/.claude/projects/`. Importing twice is safe: events already imported are skipped.
 
+## Adding notes
+
+A note is something you want the model to always know, such as "I use tabs, not spaces" or "the staging server is staging.example.com". Notes become L0 facts: the proxy puts them in the system prompt of every request (up to `proxy.l0_max_tokens`), so the model doesn't have to search for them.
+
+The proxy doesn't create notes from chat: telling the model "remember this" only records that message. Add notes through the ingest API on the admin port:
+
+```bash
+curl -s http://127.0.0.1:8788/sijill/v1/events \
+  -H 'Content-Type: application/json' \
+  -d '{"events": [{"session_id": "notes", "ts": "2026-12-12T09:00:00Z", "actor": "user",
+       "kind": "note", "content": "I use tabs, not spaces.", "source": {"adapter": "cli"}}]}'
+```
+
+`ts` is when the note was made, in UTC. The projector picks the note up within a few seconds; `bin/sijill describe` then lists it under facts.
+
+The same endpoint takes any events in the format in [`spec/schemas/event.schema.json`](../spec/schemas/event.schema.json), so it's also the way to load history from a tool there's no importer for. Give each event a unique `source.ref` and re-sending it is harmless: duplicates are skipped.
+
+## Privacy and your data
+
+Sijill keeps everything that goes through the proxy, word for word, so it's worth knowing what that means.
+
+- **Where it is.** One SQLite file (plus its `-wal` and `-shm` files) at the store path. It isn't encrypted. Anyone who can read the file can read every conversation.
+- **Secrets are removed before writing.** Matches are replaced with `[REDACTED:<type>]` before anything reaches the store. The built-in patterns cover private key blocks, AWS keys, Google API keys, GitHub and Slack tokens, Slack webhooks, Stripe live keys, OpenAI- and Anthropic-style `sk-` keys, JWTs, bearer tokens, and `password=`, `api_key:` and similar assignments. Add your own in the config, for example an internal ticket or badge format:
+
+  ```yaml
+  scrub:
+    extra_patterns:
+      - '\bACME-[0-9]{6}\b'
+  ```
+
+  These are replaced with `[REDACTED:custom_1]`, `custom_2` and so on, in list order. Scrubbing only applies to new writes; it doesn't change what's already stored.
+- **Never stored:** the `Authorization` header. It's passed to the model server and nowhere else.
+- **Nothing leaves your machine** except requests to your model server and, if you turn on summaries, to the summaries endpoint.
+- **Deleting.** Removing chosen events (`sijill redact`) isn't implemented yet. Until it is, the only way to remove data is to stop `serve` and delete the store file with its `-wal` and `-shm` files. That deletes everything.
+
+## Running it day to day
+
+**Logs.** `serve` logs to stderr: where it's listening and which store it opened at startup, then warnings and errors such as failed upstream requests, dropped writes and ignored headers. It never logs request or response content.
+
+**As a service.** A systemd user unit, saved as `~/.config/systemd/user/sijill.service`:
+
+```ini
+[Unit]
+Description=Sijill memory proxy
+
+[Service]
+ExecStart=%h/path/to/sijill/bin/sijill serve
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now sijill
+journalctl --user -u sijill
+```
+
+`serve` shuts down cleanly on SIGTERM, which is what `systemctl stop` sends: it finishes in-flight requests and writes the queued events first (for up to 30 seconds).
+
+**Upgrades.** After an upgrade, the first command that opens the store (`serve` or any CLI command) updates its schema if the new version needs it. Back up first: the update can't be undone.
+
+**Growth.** Every message and tool call is stored, with a full-text index. A message longer than 32 KiB is stored whole, but only its start and end are indexed. `bin/sijill doctor` shows the event count.
+
+**Backups.** Stop `serve`, then copy the store file and its `-wal` and `-shm` files if present. Copying while `serve` is running can give a broken copy. If you have the `sqlite3` command, `sqlite3 sijill.db ".backup backup.db"` makes a consistent copy without stopping it.
+
 ## Other model servers
 
 These have OpenAI-compatible endpoints with tool calls. The project hasn't tested them, so check that tool calls work (step 5) before relying on one.
@@ -223,7 +318,7 @@ These have OpenAI-compatible endpoints with tool calls. The project hasn't teste
 
 ## What to expect
 
-These are early numbers from [`eval/results/`](../eval/results/README.md): 60 LongMemEval-S questions and 53 questions about the author's own coding sessions, with Qwen3 Q4_K_M models on llama.cpp and the settings above.
+These are early numbers from [`eval/results/`](../eval/results/README.md): 60 LongMemEval-S questions and 53 questions about the author's own coding sessions, with Qwen3 Q4_K_M models on llama.cpp and the settings above. They were measured before a fix that stops the memory tools from finding the question being answered, which sometimes led the model to quote the question back as a memory. A re-run with the fix is in progress, and these numbers will be updated.
 
 - **Memory helps, mostly the 8B model.** On LongMemEval, 8B went from 17% correct with the newest history stuffed into its context to 30% with the memory tools. 4B went from 17% to 25%, which is within noise on 60 questions.
 - **It's faster.** Median latency was 1.5–5× lower than putting history in the context, because the model reads a few relevant events instead of 16k tokens.

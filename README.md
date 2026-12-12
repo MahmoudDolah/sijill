@@ -13,9 +13,11 @@ Status: specification draft 0.1. Everything in v0.1 except redaction and telemet
 
 ## Quick start
 
+With an OpenAI-compatible model server already running on `127.0.0.1:8080` (llama.cpp, for example):
+
 ```bash
 make build
-bin/sijill serve    # proxy on 127.0.0.1:8787, forwarding to a model server on 127.0.0.1:8080/v1
+bin/sijill serve    # proxy on 127.0.0.1:8787, forwarding to 127.0.0.1:8080/v1
 ```
 
 Then point your client's base URL at `http://127.0.0.1:8787/v1`. [`docs/local-llm.md`](docs/local-llm.md) covers setting up a local model server, the config file, and checking that memory works.

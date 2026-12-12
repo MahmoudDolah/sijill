@@ -2,6 +2,7 @@
 
 ## 0.1.0-draft — 2026-12-06
 
+- §11.1: a string under a JSON object key in `payload` or `attrs` is scrubbed as `key=value`. Before, values were scrubbed alone, so a secret in a tool call's parsed arguments (`{"password": "hunter22"}`) was stored, while the same call's `content` was scrubbed.
 - §12: the store path is resolved in one order (`SIJILL_STORE_PATH`, `store.path`, `$XDG_DATA_HOME`, `~/.local/share`) by the proxy and the CLI alike. Before, the CLI ignored `store.path` and the proxy ignored `XDG_DATA_HOME`, so they could open different stores.
 - §14: an unofficial judge may add rules that only make it stricter (for example, a refusal does not contain the answer); results record the judge prompt version.
 - §9.4: model-derived outputs are cached with their sources, called outside write transactions, versioned by code, prompt and model, and retried (not cached) on failure. New §9.4.1 defines session summaries: when a session is due, the reference transcript and its truncation, the output format, provenance, and what the watermark means for a per-session projection. `session_ref` in `tools.schema.json` gains an optional `summary`, shown by `memory_describe` and `memory_read`.

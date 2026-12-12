@@ -99,7 +99,9 @@ func replace(in string, p Pattern, group int) (string, int) {
 
 // Value scrubs every string inside a decoded JSON value (maps, slices,
 // strings), returning the new value and the number of replacements. Map keys
-// are left alone. Other types pass through unchanged.
+// are left alone, but a string under a key is scrubbed as "key=value", so
+// {"password": "hunter22"} is caught as password=hunter22 would be. Other
+// types pass through unchanged.
 func (s *Scrubber) Value(v any) (any, int) {
 	switch x := v.(type) {
 	case string:
@@ -107,7 +109,15 @@ func (s *Scrubber) Value(v any) (any, int) {
 	case map[string]any:
 		total := 0
 		for k, val := range x {
-			nv, n := s.Value(val)
+			var (
+				nv any
+				n  int
+			)
+			if str, ok := val.(string); ok {
+				nv, n = s.keyed(k, str)
+			} else {
+				nv, n = s.Value(val)
+			}
 			x[k] = nv
 			total += n
 		}
@@ -123,4 +133,15 @@ func (s *Scrubber) Value(v any) (any, int) {
 	default:
 		return v, 0
 	}
+}
+
+// keyed scrubs a string value as "key=value" and returns the value part. If
+// a match reached into the key, the value is scrubbed on its own instead.
+func (s *Scrubber) keyed(key, val string) (string, int) {
+	prefix := key + "="
+	out, n := s.String(prefix + val)
+	if rest, ok := strings.CutPrefix(out, prefix); ok {
+		return rest, n
+	}
+	return s.String(val)
 }

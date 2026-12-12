@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -143,6 +144,22 @@ func testEventSchema(t *testing.T, newBackend func(t *testing.T) Backend) {
 		}
 		if n := count(t, b, `SELECT count(*) FROM events_fts WHERE events_fts MATCH 'AKIAIOSFODNN7EXAMPLE'`); n != 0 {
 			t.Error("secret indexed by FTS")
+		}
+	})
+
+	t.Run("keyed secrets scrubbed before write", func(t *testing.T) {
+		// A tool call's parsed arguments hold the secret under its key, not as
+		// "password=..." text; it must be caught all the same.
+		b := newBackend(t)
+		ev := msg("s1", ts, "x")
+		ev.Payload = json.RawMessage(`{"role":"user","arguments":{"password":"hunter22"}}`)
+		ev.Attrs = map[string]any{"api_key": "abcd1234"}
+		got := mustGet(t, b.Store, mustAppend(t, b.Store, ev)[0].EventID)
+		all := string(got.Payload) + fmt.Sprint(got.Attrs)
+		for _, secret := range []string{"hunter22", "abcd1234"} {
+			if strings.Contains(all, secret) {
+				t.Errorf("secret %q stored", secret)
+			}
 		}
 	})
 

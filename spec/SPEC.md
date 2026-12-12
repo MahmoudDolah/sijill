@@ -554,6 +554,7 @@ No one, in normal operation: the projector runs in the background inside `sijill
 ### 11.1 Secret scrubbing
 
 - Before any write, content and payloads pass through a scrubber that replaces matches with `[REDACTED:<type>]`.
+- Every string in `payload` and `attrs` is scrubbed, and a string that is the value of a JSON object key is scrubbed as `key=value`, so `{"password": "hunter22"}` (a tool call's parsed arguments, say) is caught as `password=hunter22` would be in `content`.
 - v0.1 ships patterns for common credential formats (cloud provider keys, GitHub and Slack tokens, private-key blocks, bearer tokens, `password=`-style assignments). Patterns are configurable.
 - This is the one deliberate exception to G1: a secret is never worth keeping verbatim.
 

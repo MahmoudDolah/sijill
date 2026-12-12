@@ -575,7 +575,7 @@ On a single local SQLite file, overwriting is a stronger guarantee than encrypti
 
 ## 12. Configuration (reference)
 
-`sijill.yaml`, with every key overridable by an `SIJILL_`-prefixed environment variable.
+`sijill.yaml`, with every key overridable by an `SIJILL_`-prefixed environment variable. A list key, such as `scrub.extra_patterns`, takes a YAML list (`["a", "b"]`) or one item per line, never a comma-separated value, since a pattern may contain a comma.
 
 The store path is resolved the same way by the proxy and every CLI command: `SIJILL_STORE_PATH`, else `store.path` from the file, else `$XDG_DATA_HOME/sijill/sijill.db`, else `~/.local/share/sijill/sijill.db`. A command's `--db` flag overrides all of them.
 

@@ -2,6 +2,7 @@
 
 ## 0.1.0-draft — 2026-12-06
 
+- §12: a list key set from the environment is a YAML list or one item per line. The reference split it on commas, so `SIJILL_SCRUB_EXTRA_PATTERNS='EMP-[0-9]{6,8}'` became the patterns `EMP-[0-9]{6` and `8}`, and the second scrubbed every `8}` from stored content.
 - §6.5: an infinite float in a `memory_query` result is returned as `"Infinity"` or `"-Infinity"`. Before, the result could not be encoded, the call returned `internal`, and the proxy failed the turn open.
 - §6.3: a NUL character in a search query separates tokens. FTS5 read it as the end of the query and failed with an error that was not a syntax error, so the call returned `internal` and the proxy failed the turn open.
 - §11.1: a string under a JSON object key in `payload` or `attrs` is scrubbed as `key=value`. Before, values were scrubbed alone, so a secret in a tool call's parsed arguments (`{"password": "hunter22"}`) was stored, while the same call's `content` was scrubbed.

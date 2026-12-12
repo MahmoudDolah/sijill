@@ -1,7 +1,8 @@
 // Package config loads sijill.yaml (SPEC §12). Every key can be overridden
 // by an environment variable named SIJILL_ plus the key path in upper case,
 // joined by underscores: proxy.listen is SIJILL_PROXY_LISTEN, and
-// proxy.budget.max_calls is SIJILL_PROXY_BUDGET_MAX_CALLS.
+// proxy.budget.max_calls is SIJILL_PROXY_BUDGET_MAX_CALLS. A list, such as
+// scrub.extra_patterns, is a YAML list ('["a", "b"]') or one item per line.
 package config
 
 import (
@@ -169,14 +170,36 @@ func applyEnv(v reflect.Value, prefix string, getenv func(string) string) error 
 			var x float64
 			x, err = strconv.ParseFloat(val, 64)
 			fv.SetFloat(x)
-		case reflect.Slice: // []string: comma-separated
-			fv.Set(reflect.ValueOf(strings.Split(val, ",")))
+		case reflect.Slice: // []string
+			var list []string
+			list, err = envList(val)
+			fv.Set(reflect.ValueOf(list))
 		}
 		if err != nil {
 			return fmt.Errorf("%s=%q: %w", name, val, err)
 		}
 	}
 	return nil
+}
+
+// envList reads a list variable: a YAML (or JSON) list when it starts with
+// "[", else one item per non-empty line. Not comma-separated: a pattern such
+// as EMP-[0-9]{6,8} holds a comma.
+func envList(val string) ([]string, error) {
+	if strings.HasPrefix(strings.TrimSpace(val), "[") {
+		var list []string
+		if err := yaml.Unmarshal([]byte(val), &list); err != nil {
+			return nil, err
+		}
+		return list, nil
+	}
+	var list []string
+	for line := range strings.Lines(val) { // strings.Lines (Go 1.24) yields each line with its newline
+		if line = strings.TrimRight(line, "\r\n"); line != "" {
+			list = append(list, line)
+		}
+	}
+	return list, nil
 }
 
 func expandHome(p, home string) string {

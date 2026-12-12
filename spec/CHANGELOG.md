@@ -2,6 +2,7 @@
 
 ## 0.1.0-draft — 2026-12-06
 
+- §8.1.3: new turn-isolation rule: memory tools never see events recorded from the turn they run in (its request messages, system prompt, internal memory calls and response), nor anything derived from them; earlier turns stay visible. The proxy holds a turn's events and queues them when the turn ends. Found in the M7 eval, where models quoted the question being answered back as a memory, and the question was the newest event in date-range queries.
 - §8.1.6: a non-streamed response's `usage` is summed over all upstream rounds, as for streams; new response headers `X-Sijill-Memory-Calls` and `X-Sijill-Memory-Result-Tokens` report memory use per turn.
 - §8.1.8: defined `GET /sijill/v1/health`, including per-projection `lag`, so a client can tell when the projector has caught up with what it ingested.
 - §14: the dogfood set names supporting events by `source.ref` and stays out of the public repository; LongMemEval runs are per question and may use a seeded stratified subset; how metrics are measured, the A0 history format, and unofficial judges.

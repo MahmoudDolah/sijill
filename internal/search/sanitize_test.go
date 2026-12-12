@@ -24,6 +24,8 @@ func TestSanitize(t *testing.T) {
 		{`""`, ``},
 		{`café`, `café`},
 		{`it's`, `"it's"`},
+		{"a\x00b", `a b`},
+		{"\"a\x00b\"", `"a b"`},
 	}
 	for _, tt := range tests {
 		if got := Sanitize(tt.in); got != tt.want {
@@ -38,6 +40,7 @@ func TestFallback(t *testing.T) {
 		{`(a OR`, `"a" "OR"`},
 		{`"x y" z*`, `"x y" "z"*`},
 		{`a"b`, `"a" "b"`},
+		{"a\x00b", `"a" "b"`},
 	}
 	for _, tt := range tests {
 		if got := Fallback(tt.in); got != tt.want {

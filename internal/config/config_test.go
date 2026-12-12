@@ -61,6 +61,7 @@ func TestErrors(t *testing.T) {
 		{"unknown key", "proxy:\n  listn: x\n", "", "listn"},
 		{"bad env int", "", "SIJILL_PROXY_L0_MAX_TOKENS=lots", "SIJILL_PROXY_L0_MAX_TOKENS"},
 		{"bad value", "proxy:\n  queue_size: 0\n", "", "queue_size"},
+		{"zero idle", "projector:\n  summaries:\n    idle_minutes: 0\n", "", "idle_minutes"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

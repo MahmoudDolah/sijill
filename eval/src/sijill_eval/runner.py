@@ -13,7 +13,7 @@ from pathlib import Path
 from . import llm
 from .ablations import ABLATIONS, Ablation, a0_messages, estimate_tokens, memory_messages
 from .datasets import Item
-from .sijill import ServeConfig, Sijill
+from .sijill import DETERMINISTIC_PROJECTIONS, SUMMARIES, ServeConfig, Sijill
 
 log = logging.getLogger("sijill_eval")
 
@@ -97,6 +97,8 @@ def run_memory(cfg: RunConfig, item: Item, ab: Ablation) -> tuple[llm.Reply, dic
         inject_tools=True,
         inject_l0=ab.inject_l0,
         projector=ab.projector,
+        summaries=ab.summaries,
+        summary_model=cfg.model,
         max_calls=cfg.max_calls,
         max_result_tokens=cfg.max_result_tokens,
         max_seconds=cfg.max_seconds,
@@ -104,7 +106,10 @@ def run_memory(cfg: RunConfig, item: Item, ab: Ablation) -> tuple[llm.Reply, dic
     with Sijill(cfg.sijill, serve) as s:
         t = time.monotonic()
         new = s.ingest(item.events)
-        if ab.projector:
+        if ab.summaries:
+            # One model call per session: minutes, not seconds.
+            s.wait_projected((*DETERMINISTIC_PROJECTIONS, SUMMARIES), timeout=cfg.timeout_s * 6)
+        elif ab.projector:
             s.wait_projected()
         prep = time.monotonic() - t
         reply = llm.chat(

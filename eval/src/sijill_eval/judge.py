@@ -1,7 +1,12 @@
 """Answer checking. The rules follow LongMemEval's judge (evaluate_qa.py in
 github.com/xiaowu0162/LongMemEval): one yes/no question per answer, with
 extra rules per question type. LongMemEval uses GPT-4o as the judge; any
-other judge model makes the results unofficial (SPEC §14.3)."""
+other judge model makes the results unofficial (SPEC §14.3).
+
+Version 2 adds two rules a small local judge needs and GPT-4o does not: a
+response that says the information is missing does not contain the answer,
+and a generic response does not satisfy a preference rubric. Without them a
+Qwen3-8B judge passed many refusals, which favoured the no-memory baseline."""
 
 from __future__ import annotations
 
@@ -13,12 +18,18 @@ from . import llm
 
 log = logging.getLogger("sijill_eval")
 
+# Bump when a prompt changes: judge_file re-judges records with another version.
+PROMPT_VERSION = 2
+
 _BASE = (
     "I will give you a question, a correct answer, and a response from a model. "
     "Answer yes if the response contains the correct answer, otherwise answer no. "
     "If the response is equivalent to the correct answer, or contains all the intermediate steps "
     "needed to reach it, answer yes. If the response contains only part of the information the "
-    "answer requires, answer no."
+    "answer requires, answer no. "
+    "A response that says the information is missing, not mentioned or unknown, that it cannot "
+    "determine the answer, or that asks the user for the details, does not contain the correct "
+    "answer: answer no."
 )
 _TEMPORAL = (
     " Do not penalize off-by-one errors in counts of days, weeks or months: if the correct answer "
@@ -32,7 +43,10 @@ _PREFERENCE = (
     "I will give you a question, a rubric describing the desired personalized response, and a "
     "response from a model. Answer yes if the response satisfies the rubric, otherwise answer no. "
     "The response need not cover every point of the rubric; it is correct as long as it recalls "
-    "and uses the user's personal information correctly."
+    "and uses the user's personal information correctly. "
+    "A generic response that would suit any user, without the personal details the rubric "
+    "describes, is not correct: answer no. Neither is a response that asks the user for those "
+    "details instead of recalling them."
 )
 _ABSTENTION = (
     "I will give you a question that cannot be answered from the conversation history, an "
@@ -68,12 +82,22 @@ def parse_verdict(text: str) -> bool:
     return "yes" in text.strip().lower()
 
 
-def judge_file(path: Path, upstream: str, judge_model: str, timeout_s: float = 300.0) -> int:
-    """Add judge fields to every record of path that lacks them. Returns how many were judged."""
+def needs_judging(r: dict, judge_model: str, ablations: set[str] | None = None) -> bool:
+    """A record is judged unless it failed, is outside the ablations asked for, or
+    already has a verdict from this judge model and prompt version."""
+    if r.get("error") or (ablations and r.get("ablation") not in ablations):
+        return False
+    return r.get("judge_model") != judge_model or r.get("judge_prompt_version", 1) != PROMPT_VERSION
+
+
+def judge_file(
+    path: Path, upstream: str, judge_model: str, timeout_s: float = 300.0, ablations: set[str] | None = None
+) -> int:
+    """Judge every record of path that needs it (see needs_judging). Returns how many were judged."""
     recs = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     judged = 0
     for r in recs:
-        if r.get("error") or r.get("judge_model") == judge_model:
+        if not needs_judging(r, judge_model, ablations):
             continue
         prompt = judge_prompt(
             r["qtype"], r.get("abstention", False), r["question"], r["reference"], r["hypothesis"] or ""
@@ -89,7 +113,12 @@ def judge_file(path: Path, upstream: str, judge_model: str, timeout_s: float = 3
         except llm.UpstreamError as e:
             log.warning("judge failed on %s %s: %s", r["item_id"], r["ablation"], e)
             continue
-        r.update(judge_model=judge_model, judge_verdict=verdict.strip()[:40], correct=parse_verdict(verdict))
+        r.update(
+            judge_model=judge_model,
+            judge_prompt_version=PROMPT_VERSION,
+            judge_verdict=verdict.strip()[:40],
+            correct=parse_verdict(verdict),
+        )
         judged += 1
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text("".join(json.dumps(r) + "\n" for r in recs))

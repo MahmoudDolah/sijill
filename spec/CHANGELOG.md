@@ -2,6 +2,8 @@
 
 ## 0.1.0-draft — 2026-12-06
 
+- §14: an unofficial judge may add rules that only make it stricter (for example, a refusal does not contain the answer); results record the judge prompt version.
+- §9.4: model-derived outputs are cached with their sources, called outside write transactions, versioned by code, prompt and model, and retried (not cached) on failure. New §9.4.1 defines session summaries: when a session is due, the reference transcript and its truncation, the output format, provenance, and what the watermark means for a per-session projection. `session_ref` in `tools.schema.json` gains an optional `summary`, shown by `memory_describe` and `memory_read`.
 - §8.1.3: new turn-isolation rule: memory tools never see events recorded from the turn they run in (its request messages, system prompt, internal memory calls and response), nor anything derived from them; earlier turns stay visible. The proxy holds a turn's events and queues them when the turn ends. Found in the M7 eval, where models quoted the question being answered back as a memory, and the question was the newest event in date-range queries.
 - §8.1.6: a non-streamed response's `usage` is summed over all upstream rounds, as for streams; new response headers `X-Sijill-Memory-Calls` and `X-Sijill-Memory-Result-Tokens` report memory use per turn.
 - §8.1.8: defined `GET /sijill/v1/health`, including per-projection `lag`, so a client can tell when the projector has caught up with what it ingested.

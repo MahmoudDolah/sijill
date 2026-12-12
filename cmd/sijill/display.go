@@ -38,6 +38,9 @@ func displayDescribe(w io.Writer, raw json.RawMessage) error {
 				title += " (stale)"
 			}
 			fmt.Fprintf(tw, "  %s\t%s\t%d events\t%s\t%s\n", s.SessionID, s.LastEventAt, s.EventCount, deref(s.Project), title)
+			if s.Summary != nil {
+				fmt.Fprintf(tw, "  \t\t\t\t%s\n", *s.Summary)
+			}
 		}
 		if err := tw.Flush(); err != nil {
 			return err

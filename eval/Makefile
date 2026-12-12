@@ -1,5 +1,5 @@
 # Eval harness (SPEC §14). `make` runs the harness tests; `make ablate`
-# reproduces the A0-A3 table for one model:
+# reproduces the A0-A4 table for one model:
 #
 #   make ablate GGUF=/models/Qwen3-4B-Q4_K_M.gguf MODEL=qwen3-4b \
 #       JUDGE_GGUF=/models/Qwen3-8B-Q4_K_M.gguf JUDGE=qwen3-8b \
@@ -8,7 +8,7 @@
 DATASET   ?= longmemeval-s
 PER_TYPE  ?= 10
 SEED      ?= 0
-ABLATIONS ?= A0,A1,A2,A3
+ABLATIONS ?= A0,A1,A2,A3,A4
 CONTEXT   ?= 16384
 JUDGE     ?= $(MODEL)
 

@@ -15,8 +15,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 # Projections a configuration needs caught up before questions are asked.
-# l1_session_summaries stays off in v0.1 and never catches up.
+# l1_session_summaries is model-derived and only caught up when enabled.
 DETERMINISTIC_PROJECTIONS = ("l0_facts", "l1_entities", "l1_session_titles")
+SUMMARIES = "l1_session_summaries"
 
 INGEST_BATCH = 200
 
@@ -41,6 +42,8 @@ class ServeConfig:
     max_calls: int = 8
     max_result_tokens: int = 12000
     max_seconds: float = 10.0
+    summaries: bool = False
+    summary_model: str = ""  # served by upstream
 
     def yaml(self, store: Path, proxy_port: int, admin_port: int) -> str:
         # JSON is valid YAML, so no YAML library is needed.
@@ -60,7 +63,14 @@ class ServeConfig:
                     },
                 },
                 "admin": {"listen": f"127.0.0.1:{admin_port}"},
-                "projector": {"enabled": self.projector, "summaries": {"enabled": False}},
+                "projector": {
+                    "enabled": self.projector,
+                    "summaries": {
+                        "enabled": self.summaries,
+                        "endpoint": self.upstream,
+                        "model": self.summary_model,
+                    },
+                },
             },
             indent=2,
         )

@@ -79,8 +79,8 @@ Work top to bottom. Each milestone ends with its acceptance criteria passing in 
 
 ## M8 — Model-derived summaries
 
-- [ ] Session summaries via a configurable OpenAI-compatible endpoint, idle trigger, content-addressed `llm_cache` with `llm_cache_sources` (§9.4).
-- [ ] Ablation A4 added to the eval.
+- [x] Session summaries via a configurable OpenAI-compatible endpoint, idle trigger, content-addressed `llm_cache` with `llm_cache_sources` (§9.4).
+- [x] Ablation A4 added to the eval.
 
 **Done when:** a rebuild with an unchanged prompt and model makes zero model calls, and A4 numbers exist.
 

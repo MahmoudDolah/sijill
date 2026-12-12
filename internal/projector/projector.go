@@ -35,11 +35,16 @@ type event struct {
 // public reports whether projections may read the event (§9.1).
 func (e event) public() bool { return !e.internal && !e.redacted }
 
+// named is what generation bookkeeping needs to know about a projection.
+type named interface {
+	name() string
+	tables() []string // tables with a generation column
+}
+
 // projection is one deterministic projection.
 type projection interface {
-	name() string
+	named
 	version() string
-	tables() []string // tables with a generation column
 	// apply processes events, in log order, into generation gen.
 	apply(ctx context.Context, w *txn, gen int64, evs []event) error
 	// repair recomputes rows a redaction invalidated, from events up to watermark (§9.5).
@@ -196,7 +201,7 @@ func (p *Projector) tx(ctx context.Context, fn func(ctx context.Context, w *txn)
 }
 
 // startBuild opens a new building generation (§9.3).
-func (p *Projector) startBuild(ctx context.Context, pr projection, version string) error {
+func (p *Projector) startBuild(ctx context.Context, pr named, version string) error {
 	return p.tx(ctx, func(ctx context.Context, w *txn) error {
 		var top int64
 		q := `SELECT max(coalesce(active_generation, 0), coalesce(building_generation, 0)) FROM projection_state WHERE projection = ?`
@@ -264,7 +269,7 @@ func (p *Projector) build(ctx context.Context, pr projection) (int, error) {
 }
 
 // dropOldGenerations deletes rows of every generation but the active one.
-func (p *Projector) dropOldGenerations(ctx context.Context, pr projection) error {
+func (p *Projector) dropOldGenerations(ctx context.Context, pr named) error {
 	return p.tx(ctx, func(ctx context.Context, w *txn) error {
 		st, err := readState(ctx, w.tx, pr.name())
 		if err != nil || st.status == "building" {

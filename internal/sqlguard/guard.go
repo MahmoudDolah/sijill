@@ -11,6 +11,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -191,6 +192,14 @@ func (g *Guard) cell(v any) (any, bool) {
 		s = x
 	case time.Time: // the driver parses columns declared DATE/DATETIME; keep §3.3 form
 		return x.UTC().Format("2006-01-02T15:04:05.000000Z"), false
+	case float64: // JSON has no infinity (SQLite has no NaN: it stores NULL)
+		switch {
+		case math.IsInf(x, 1):
+			return "Infinity", false
+		case math.IsInf(x, -1):
+			return "-Infinity", false
+		}
+		return x, false
 	default:
 		return v, false
 	}

@@ -230,3 +230,20 @@ func TestQueryNamedParams(t *testing.T) {
 		}
 	}
 }
+
+// JSON has no infinity, so an infinite float (1e999, or a float overflow)
+// must come back as a value the tool result can encode.
+func TestQueryInfinity(t *testing.T) {
+	g := openGuard(t, sqlguard.Options{})
+	res, err := g.Query(context.Background(), `SELECT 1e999, -1e999, 1.5`, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(res.Rows)
+	if err != nil {
+		t.Fatalf("rows do not encode: %v", err)
+	}
+	if string(b) != `[["Infinity","-Infinity",1.5]]` {
+		t.Errorf("rows %s", b)
+	}
+}

@@ -269,7 +269,7 @@ Internal events (§8.1.6) are returned in `event_ids` mode, since `memory_search
 
 ### 6.5 memory_query
 
-Input: `{sql, params?, limit?}`. Output: `{columns, rows, row_count, truncated, elapsed_ms}`. Safety per §5.1.
+Input: `{sql, params?, limit?}`. Output: `{columns, rows, row_count, truncated, elapsed_ms}`. Safety per §5.1. An infinite float, which JSON cannot hold, is returned as the string `"Infinity"` or `"-Infinity"`.
 
 ### 6.6 Errors
 

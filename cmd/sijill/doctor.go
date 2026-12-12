@@ -17,7 +17,7 @@ import (
 func doctor(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	db := fs.String("db", "", "store path (default $SIJILL_STORE_PATH or ~/.local/share/sijill/sijill.db)")
+	db := fs.String("db", "", "store path (default: store.path from the config, see docs/local-llm.md)")
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage

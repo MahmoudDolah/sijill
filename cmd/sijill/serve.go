@@ -58,19 +58,27 @@ func serveCmd(ctx context.Context, args []string, _, stderr io.Writer) int {
 // loadConfig loads the named config file, else $SIJILL_CONFIG, else the
 // optional ~/.config/sijill/sijill.yaml (SPEC §12).
 func loadConfig(named string) (config.Config, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return config.Config{}, err
+	return loadConfigEnv(named, os.Getenv)
+}
+
+// loadConfigEnv is loadConfig with the environment passed in, for tests.
+func loadConfigEnv(named string, getenv func(string) string) (config.Config, error) {
+	home := getenv("HOME")
+	if home == "" {
+		var err error
+		if home, err = os.UserHomeDir(); err != nil {
+			return config.Config{}, err
+		}
 	}
 	path, required := named, named != ""
 	if !required {
-		if path = os.Getenv("SIJILL_CONFIG"); path != "" {
+		if path = getenv("SIJILL_CONFIG"); path != "" {
 			required = true
 		} else {
 			path = filepath.Join(home, ".config", "sijill", "sijill.yaml")
 		}
 	}
-	return config.Load(path, required, home, os.Getenv)
+	return config.Load(path, required, home, getenv)
 }
 
 // serve runs the proxy and admin listeners until ctx is done, then drains

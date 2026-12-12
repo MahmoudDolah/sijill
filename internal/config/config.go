@@ -102,8 +102,13 @@ func Default(home string) Config {
 // SIJILL_* overrides from getenv. A missing file is an error only when
 // required is true (the user named it). Unknown keys are errors, so a typo
 // does not silently fall back to a default.
+//
+// store.path comes from SIJILL_STORE_PATH, else the file, else
+// $XDG_DATA_HOME/sijill/sijill.db, else ~/.local/share/sijill/sijill.db.
+// serve and every CLI command resolve it here, so they open the same store.
 func Load(path string, required bool, home string, getenv func(string) string) (Config, error) {
 	cfg := Default(home)
+	cfg.Store.Path = ""           // filled below, so an unset path can fall back to XDG_DATA_HOME
 	raw, err := os.ReadFile(path) //nolint:gosec // G304: the config path is the user's choice
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && !required:
@@ -118,6 +123,12 @@ func Load(path string, required bool, home string, getenv func(string) string) (
 	}
 	if err := applyEnv(reflect.ValueOf(&cfg).Elem(), "SIJILL", getenv); err != nil {
 		return Config{}, err
+	}
+	if cfg.Store.Path == "" {
+		cfg.Store.Path = Default(home).Store.Path
+		if d := getenv("XDG_DATA_HOME"); d != "" {
+			cfg.Store.Path = filepath.Join(d, "sijill", "sijill.db")
+		}
 	}
 	cfg.Store.Path = expandHome(cfg.Store.Path, home)
 	return cfg, cfg.validate()

@@ -1,28 +1,15 @@
 package main
 
-import (
-	"errors"
-	"os"
-	"path/filepath"
-)
+import "fmt"
 
-// defaultStorePath resolves the store location: $SIJILL_STORE_PATH (the env
-// override of store.path, SPEC §12), else $XDG_DATA_HOME/sijill/sijill.db,
-// else ~/.local/share/sijill/sijill.db. getenv is a parameter so tests need
-// not touch the real environment.
+// defaultStorePath is the store a command opens when --db is not given: the
+// config's store.path (SPEC §12), resolved exactly as serve resolves it, so
+// the CLI and the proxy always agree. getenv is a parameter so tests need not
+// touch the real environment.
 func defaultStorePath(getenv func(string) string) (string, error) {
-	if p := getenv("SIJILL_STORE_PATH"); p != "" {
-		return p, nil
+	cfg, err := loadConfigEnv("", getenv)
+	if err != nil {
+		return "", fmt.Errorf("config: %w", err)
 	}
-	if d := getenv("XDG_DATA_HOME"); d != "" {
-		return filepath.Join(d, "sijill", "sijill.db"), nil
-	}
-	home := getenv("HOME")
-	if home == "" {
-		var err error
-		if home, err = os.UserHomeDir(); err != nil {
-			return "", errors.New("cannot find the store: set SIJILL_STORE_PATH or pass --db")
-		}
-	}
-	return filepath.Join(home, ".local", "share", "sijill", "sijill.db"), nil
+	return cfg.Store.Path, nil
 }

@@ -25,7 +25,7 @@ func importCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	}
 	fs := flag.NewFlagSet("import claude-code", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	db := fs.String("db", "", "store path (default $SIJILL_STORE_PATH or ~/.local/share/sijill/sijill.db); created if missing")
+	db := fs.String("db", "", "store path (default: store.path from the config, see docs/local-llm.md); created if missing")
 	dry := fs.Bool("dry-run", false, "map everything and report counts without writing")
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	fs.Usage = func() {

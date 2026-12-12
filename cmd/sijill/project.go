@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"slices"
 	"time"
 
@@ -20,7 +19,7 @@ import (
 func projectCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("project", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	db := fs.String("db", "", "store path (default $SIJILL_STORE_PATH or ~/.local/share/sijill/sijill.db)")
+	db := fs.String("db", "", "store path (default: store.path from the config, see docs/local-llm.md)")
 	configPath := fs.String("config", "", "config file (default $SIJILL_CONFIG or ~/.config/sijill/sijill.yaml; optional unless named)")
 	rebuild := fs.Bool("rebuild", false, "rebuild into a new generation even if the version is unchanged")
 	var only listFlag
@@ -48,10 +47,7 @@ func projectCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	}
 	path := *db
 	if path == "" {
-		if path, err = defaultStorePath(os.Getenv); err != nil {
-			fmt.Fprintln(stderr, "sijill project:", err)
-			return exitFailure
-		}
+		path = cfg.Store.Path // from --config, so a named config's store is the one projected
 	}
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	st, err := store.Open(ctx, path, store.Options{MustExist: true, Logger: logger})

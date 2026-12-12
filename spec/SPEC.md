@@ -576,6 +576,8 @@ On a single local SQLite file, overwriting is a stronger guarantee than encrypti
 
 `sijill.yaml`, with every key overridable by an `SIJILL_`-prefixed environment variable.
 
+The store path is resolved the same way by the proxy and every CLI command: `SIJILL_STORE_PATH`, else `store.path` from the file, else `$XDG_DATA_HOME/sijill/sijill.db`, else `~/.local/share/sijill/sijill.db`. A command's `--db` flag overrides all of them.
+
 ```yaml
 store:
   path: ~/.local/share/sijill/sijill.db

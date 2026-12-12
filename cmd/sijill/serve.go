@@ -17,6 +17,7 @@ import (
 	"github.com/MahmoudDolah/sijill/internal/config"
 	"github.com/MahmoudDolah/sijill/internal/projector"
 	"github.com/MahmoudDolah/sijill/internal/proxy"
+	"github.com/MahmoudDolah/sijill/internal/scrub"
 	"github.com/MahmoudDolah/sijill/internal/sqlguard"
 	"github.com/MahmoudDolah/sijill/internal/store"
 	"github.com/MahmoudDolah/sijill/internal/tools"
@@ -58,19 +59,27 @@ func serveCmd(ctx context.Context, args []string, _, stderr io.Writer) int {
 // loadConfig loads the named config file, else $SIJILL_CONFIG, else the
 // optional ~/.config/sijill/sijill.yaml (SPEC §12).
 func loadConfig(named string) (config.Config, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return config.Config{}, err
+	return loadConfigEnv(named, os.Getenv)
+}
+
+// loadConfigEnv is loadConfig with the environment passed in, for tests.
+func loadConfigEnv(named string, getenv func(string) string) (config.Config, error) {
+	home := getenv("HOME")
+	if home == "" {
+		var err error
+		if home, err = os.UserHomeDir(); err != nil {
+			return config.Config{}, err
+		}
 	}
 	path, required := named, named != ""
 	if !required {
-		if path = os.Getenv("SIJILL_CONFIG"); path != "" {
+		if path = getenv("SIJILL_CONFIG"); path != "" {
 			required = true
 		} else {
 			path = filepath.Join(home, ".config", "sijill", "sijill.yaml")
 		}
 	}
-	return config.Load(path, required, home, os.Getenv)
+	return config.Load(path, required, home, getenv)
 }
 
 // serve runs the proxy and admin listeners until ctx is done, then drains
@@ -82,7 +91,11 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, ready func(
 		tl      *tools.Tools
 		closers []func() error
 	)
-	if s, t, cl, err := openMemory(ctx, cfg.Store.Path, log); err != nil {
+	sc, err := scrubber(cfg)
+	if err != nil {
+		return err
+	}
+	if s, t, cl, err := openMemory(ctx, cfg.Store.Path, sc, log); err != nil {
 		log.Error("memory unavailable; running as a plain pass-through proxy", "store", cfg.Store.Path, "err", err)
 	} else {
 		st, tl, closers = s, t, cl
@@ -183,11 +196,11 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, ready func(
 
 // openMemory opens the store (creating it), the guarded query pool and the
 // tools. The closers run in reverse order.
-func openMemory(ctx context.Context, path string, log *slog.Logger) (*store.Store, *tools.Tools, []func() error, error) {
+func openMemory(ctx context.Context, path string, sc *scrub.Scrubber, log *slog.Logger) (*store.Store, *tools.Tools, []func() error, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, nil, nil, err
 	}
-	st, err := store.Open(ctx, path, store.Options{Logger: log})
+	st, err := store.Open(ctx, path, store.Options{Scrubber: sc, Logger: log})
 	if err != nil {
 		return nil, nil, nil, err
 	}

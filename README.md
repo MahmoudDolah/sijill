@@ -9,15 +9,30 @@ An open, model-agnostic memory layer for LLM agents.
 - **Caches, not memories.** An L0 hot cache and L1 scent index speed things up, but are always rebuildable from the log.
 - **Any model.** The first adapter is an OpenAI-compatible proxy that sits in front of llama.cpp, vLLM, Ollama, LM Studio or a hosted API, with no client changes.
 
-Status: specification draft 0.1, implementation not started.
+Status: specification draft 0.1. Everything in v0.1 except redaction and telemetry export is implemented: the store, the four tools and CLI, the Claude Code importer, the proxy (streaming included), the projector, model-written session summaries, and the eval harness. First results are in [`eval/results/`](eval/results/README.md). The MCP server is planned for v0.2.
+
+## Quick start
+
+With an OpenAI-compatible model server already running on `127.0.0.1:8080` (llama.cpp, for example):
+
+```bash
+make build
+bin/sijill serve    # proxy on 127.0.0.1:8787, forwarding to 127.0.0.1:8080/v1
+```
+
+Then point your client's base URL at `http://127.0.0.1:8787/v1`. [`docs/local-llm.md`](docs/local-llm.md) covers setting up a local model server, the config file, and checking that memory works.
+
+## Documents
 
 | Document | Contents |
 |---|---|
+| [`docs/local-llm.md`](docs/local-llm.md) | Running and configuring Sijill with a local model |
 | [`spec/SPEC.md`](spec/SPEC.md) | The specification |
 | [`spec/schemas/`](spec/schemas) | Event schema, tool contract, reference SQLite schema |
 | [`PLAN.md`](PLAN.md) | Build order and acceptance criteria |
 | [`CLAUDE.md`](CLAUDE.md) | Guidance for coding agents working in this repo |
-| [`spec/checks/`](spec/checks) | Python checks: `python3 spec/checks/test_ddl.py spec/schemas/sqlite.sql` and `python3 spec/checks/check_spec.py .` (needs `jsonschema`) |
+| [`eval/`](eval/README.md) | The evaluation harness and how to reproduce the results |
+| [`spec/checks/`](spec/checks) | Python checks for the spec, run by `make spec-check` |
 
 Inspired by Hatchery's "The bitter lesson for agent memory" (Dec 2026).
 

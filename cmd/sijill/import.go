@@ -25,7 +25,7 @@ func importCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	}
 	fs := flag.NewFlagSet("import claude-code", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	db := fs.String("db", "", "store path (default $SIJILL_STORE_PATH or ~/.local/share/sijill/sijill.db); created if missing")
+	db := fs.String("db", "", "store path (default: store.path from the config, see docs/local-llm.md); created if missing")
 	dry := fs.Bool("dry-run", false, "map everything and report counts without writing")
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	fs.Usage = func() {
@@ -56,18 +56,25 @@ func importCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelError})) // warnings go in the report
 	var st claudecode.Appender
 	if !*dry {
+		cfg, err := loadConfig("")
+		if err != nil {
+			fmt.Fprintln(stderr, "sijill import: config:", err)
+			return exitUsage
+		}
+		sc, err := scrubber(cfg)
+		if err != nil {
+			fmt.Fprintln(stderr, "sijill import:", err)
+			return exitUsage
+		}
 		path := *db
 		if path == "" {
-			if path, err = defaultStorePath(os.Getenv); err != nil {
-				fmt.Fprintln(stderr, "sijill import:", err)
-				return exitFailure
-			}
+			path = cfg.Store.Path
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			fmt.Fprintln(stderr, "sijill import:", err)
 			return exitFailure
 		}
-		s, err := store.Open(ctx, path, store.Options{Logger: logger})
+		s, err := store.Open(ctx, path, store.Options{Scrubber: sc, Logger: logger})
 		if err != nil {
 			fmt.Fprintf(stderr, "sijill import: cannot open store %s: %v\n", path, err)
 			return exitFailure

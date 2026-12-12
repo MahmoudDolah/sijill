@@ -32,6 +32,29 @@ func TestDefaultsWhenMissing(t *testing.T) {
 	}
 }
 
+func TestStorePathOrder(t *testing.T) {
+	file := write(t, "store:\n  path: ~/f.db\n")
+	none := filepath.Join(t.TempDir(), "none.yaml")
+	tests := []struct {
+		name, path string
+		env        map[string]string
+		want       string
+	}{
+		{"env wins", file, map[string]string{"SIJILL_STORE_PATH": "/e.db", "XDG_DATA_HOME": "/d"}, "/e.db"},
+		{"file over XDG", file, map[string]string{"XDG_DATA_HOME": "/d"}, "/home/u/f.db"},
+		{"XDG over home", none, map[string]string{"XDG_DATA_HOME": "/d"}, "/d/sijill/sijill.db"},
+		{"home", none, nil, "/home/u/.local/share/sijill/sijill.db"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := Load(tt.path, false, "/home/u", func(k string) string { return tt.env[k] })
+			if err != nil || cfg.Store.Path != tt.want {
+				t.Errorf("store.path = %q, %v; want %q", cfg.Store.Path, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestFileAndEnv(t *testing.T) {
 	p := write(t, `
 store:
@@ -61,6 +84,8 @@ func TestErrors(t *testing.T) {
 		{"unknown key", "proxy:\n  listn: x\n", "", "listn"},
 		{"bad env int", "", "SIJILL_PROXY_L0_MAX_TOKENS=lots", "SIJILL_PROXY_L0_MAX_TOKENS"},
 		{"bad value", "proxy:\n  queue_size: 0\n", "", "queue_size"},
+		{"bad pattern", "scrub:\n  extra_patterns: [\"(\"]\n", "", "extra_patterns[0]"},
+		{"zero idle", "projector:\n  summaries:\n    idle_minutes: 0\n", "", "idle_minutes"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

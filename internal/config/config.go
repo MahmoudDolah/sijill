@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -102,8 +103,13 @@ func Default(home string) Config {
 // SIJILL_* overrides from getenv. A missing file is an error only when
 // required is true (the user named it). Unknown keys are errors, so a typo
 // does not silently fall back to a default.
+//
+// store.path comes from SIJILL_STORE_PATH, else the file, else
+// $XDG_DATA_HOME/sijill/sijill.db, else ~/.local/share/sijill/sijill.db.
+// serve and every CLI command resolve it here, so they open the same store.
 func Load(path string, required bool, home string, getenv func(string) string) (Config, error) {
 	cfg := Default(home)
+	cfg.Store.Path = ""           // filled below, so an unset path can fall back to XDG_DATA_HOME
 	raw, err := os.ReadFile(path) //nolint:gosec // G304: the config path is the user's choice
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && !required:
@@ -118,6 +124,12 @@ func Load(path string, required bool, home string, getenv func(string) string) (
 	}
 	if err := applyEnv(reflect.ValueOf(&cfg).Elem(), "SIJILL", getenv); err != nil {
 		return Config{}, err
+	}
+	if cfg.Store.Path == "" {
+		cfg.Store.Path = Default(home).Store.Path
+		if d := getenv("XDG_DATA_HOME"); d != "" {
+			cfg.Store.Path = filepath.Join(d, "sijill", "sijill.db")
+		}
 	}
 	cfg.Store.Path = expandHome(cfg.Store.Path, home)
 	return cfg, cfg.validate()
@@ -194,8 +206,13 @@ func (c Config) validate() error {
 	if sm := c.Projector.Summaries; sm.Enabled && (sm.Endpoint == "" || sm.Model == "") {
 		errs = append(errs, errors.New("projector.summaries.enabled needs projector.summaries.endpoint and .model"))
 	}
-	if c.Projector.Summaries.IdleMinutes < 0 {
-		errs = append(errs, errors.New("projector.summaries.idle_minutes must be >= 0"))
+	for i, expr := range c.Scrub.ExtraPatterns {
+		if _, err := regexp.Compile(expr); err != nil {
+			errs = append(errs, fmt.Errorf("scrub.extra_patterns[%d]: %w", i, err))
+		}
+	}
+	if c.Projector.Summaries.IdleMinutes < 1 { // 0 would read as "summarize at once", but the summarizer takes 0 as its 15-minute default
+		errs = append(errs, errors.New("projector.summaries.idle_minutes must be >= 1"))
 	}
 	return errors.Join(errs...)
 }

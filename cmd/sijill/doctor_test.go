@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -72,6 +73,10 @@ func TestDoctorMissingStore(t *testing.T) {
 }
 
 func TestDefaultStorePath(t *testing.T) {
+	cfgFile := filepath.Join(t.TempDir(), "sijill.yaml")
+	if err := os.WriteFile(cfgFile, []byte("store:\n  path: /from/config.db\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		env  map[string]string
 		want string
@@ -79,6 +84,8 @@ func TestDefaultStorePath(t *testing.T) {
 		{map[string]string{"SIJILL_STORE_PATH": "/x/s.db", "XDG_DATA_HOME": "/d", "HOME": "/h"}, "/x/s.db"},
 		{map[string]string{"XDG_DATA_HOME": "/d", "HOME": "/h"}, "/d/sijill/sijill.db"},
 		{map[string]string{"HOME": "/h"}, "/h/.local/share/sijill/sijill.db"},
+		// store.path in the config file wins over XDG_DATA_HOME, as it does for serve.
+		{map[string]string{"SIJILL_CONFIG": cfgFile, "XDG_DATA_HOME": "/d", "HOME": "/h"}, "/from/config.db"},
 	}
 	for _, tt := range tests {
 		// A map lookup returns "" for missing keys, which matches os.Getenv.

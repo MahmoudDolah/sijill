@@ -30,7 +30,7 @@ func newToolFlagSet(name string, stderr io.Writer) (*flag.FlagSet, toolFlags) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	return fs, toolFlags{
-		db:     fs.String("db", "", "store path (default $SIJILL_STORE_PATH or ~/.local/share/sijill/sijill.db)"),
+		db:     fs.String("db", "", "store path (default: store.path from the config, see docs/local-llm.md)"),
 		asJSON: fs.Bool("json", false, "print the tool result as JSON"),
 		input:  fs.String("input", "", "raw tool input as a JSON object, or - to read it from stdin; replaces the other flags"),
 	}

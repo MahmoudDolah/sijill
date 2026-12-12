@@ -221,8 +221,10 @@ func (g *Guard) classify(ctx, qctx context.Context, err error) error {
 	// A denied function is reported as SQLITE_ERROR, not SQLITE_AUTH, so match the message.
 	case strings.Contains(msg, "not authorized"):
 		return fmt.Errorf("%w: %s (only the documented v_* views and allowlisted functions are allowed)", ErrForbidden, msg)
-	// Placeholder count checks by database/sql and by the driver.
-	case strings.HasPrefix(msg, "sql: expected"), strings.Contains(msg, "missing argument"):
+	// Placeholder checks by database/sql and by the driver. Named parameters
+	// (:a, @a, $a) are never bound, since params bind to ? placeholders.
+	case strings.HasPrefix(msg, "sql: expected"), strings.Contains(msg, "missing argument"),
+		strings.Contains(msg, "missing named argument"):
 		return fmt.Errorf("%w: %w", ErrSyntax, err)
 	}
 	var se *sqlite.Error

@@ -219,3 +219,14 @@ func TestQueryValueLimit(t *testing.T) {
 		t.Errorf("err = %v, want ErrTooLarge", err)
 	}
 }
+
+// Named parameters are not bound (params bind to ? placeholders); using one
+// is the model's mistake, so it is a syntax error, not an internal one.
+func TestQueryNamedParams(t *testing.T) {
+	g := openGuard(t, sqlguard.Options{})
+	for _, q := range []string{`SELECT :since`, `SELECT @x`, `SELECT $x`} {
+		if _, err := g.Query(context.Background(), q, []any{"x"}, 0); !errors.Is(err, sqlguard.ErrSyntax) {
+			t.Errorf("%s: err %v, want ErrSyntax", q, err)
+		}
+	}
+}

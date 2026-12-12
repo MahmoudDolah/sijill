@@ -187,6 +187,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 
 	t := &turn{s: s, r: r, req: req, body: body, msgs: msgs, received: received}
 	t.identify()
+	defer t.commit()
 	t.recordRequest()
 	if stream {
 		t.runStream(w)

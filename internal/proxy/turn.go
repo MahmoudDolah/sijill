@@ -32,6 +32,24 @@ type turn struct {
 	stored   int
 	diverged bool
 	isNew    bool
+
+	held []job // the turn's recording, queued by commit when the turn ends (§8.1.3)
+}
+
+// hold keeps a recording job until the turn ends. Memory tools run during
+// the turn must not see the turn's own events (§8.1.3, turn isolation), so
+// nothing from the turn reaches the log before commit.
+func (t *turn) hold(j job) { t.held = append(t.held, j) }
+
+// commit queues the turn's held recording in order: request, internal
+// memory calls, response. It runs once, however the turn ends (answered,
+// failed open, upstream error or client gone), so the request is always
+// recorded.
+func (t *turn) commit() {
+	for _, j := range t.held {
+		t.s.rec.enqueue(j)
+	}
+	t.held = nil
 }
 
 // identify finds or creates the session (§8.1.2).
@@ -60,7 +78,7 @@ func (t *turn) identify() {
 	t.diverged = m.known && m.matched < m.stored
 }
 
-// recordRequest queues the request's new messages (§8.1.3): everything
+// recordRequest holds the request's new messages (§8.1.3): everything
 // after the matched prefix, behind a compaction marker on divergence.
 func (t *turn) recordRequest() {
 	var evs []pendingEvent
@@ -77,7 +95,7 @@ func (t *turn) recordRequest() {
 	}
 	newHashes := t.hashes[t.matched:]
 	t.s.chains.set(t.session, t.matched, newHashes)
-	t.s.rec.enqueue(job{events: evs, chain: &chainWrite{session: t.session, from: t.matched, hashes: newHashes}})
+	t.hold(job{events: evs, chain: &chainWrite{session: t.session, from: t.matched, hashes: newHashes}})
 }
 
 // prepare decides on tool injection (§8.1.4) and returns the messages to
@@ -228,7 +246,7 @@ func (t *turn) runMemoryCalls(am message, calls []toolCall, model string, budget
 		code := errorCode(out)
 		switch code {
 		case tools.CodeUnavailable, tools.CodeInternal:
-			s.rec.enqueue(job{events: evs})
+			t.hold(job{events: evs})
 			return nil, false, errFailOpen
 		case tools.CodeBudgetExhausted:
 			exhausted = true
@@ -236,18 +254,18 @@ func (t *turn) runMemoryCalls(am message, calls []toolCall, model string, budget
 		evs = append(evs, toolResultEvent(o, c.ID, c.Function.Name, string(out), code != ""))
 		msgs = append(msgs, mustJSON(map[string]any{"role": "tool", "tool_call_id": c.ID, "content": string(out)}))
 	}
-	s.rec.enqueue(job{events: evs})
+	t.hold(job{events: evs})
 	return msgs, exhausted, nil
 }
 
-// recordResponse queues the final assistant message and adds it to the
+// recordResponse holds the final assistant message and adds it to the
 // session chain, so the client's next request, which repeats it, matches.
 func (t *turn) recordResponse(am message, model string) {
 	o := eventOpts{session: t.session, ts: t.s.opts.Now(), model: model}
 	tail, n := t.s.chains.tail(t.session)
 	h := chainHashes(tail, []message{am})
 	t.s.chains.set(t.session, n, h)
-	t.s.rec.enqueue(job{events: messageEvents(am, o), chain: &chainWrite{session: t.session, from: n, hashes: h}})
+	t.hold(job{events: messageEvents(am, o), chain: &chainWrite{session: t.session, from: n, hashes: h}})
 }
 
 // errorCode returns a tool result's error code, or "".

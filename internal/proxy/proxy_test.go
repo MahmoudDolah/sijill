@@ -626,3 +626,97 @@ func openRaw(t *testing.T, path string) *sql.DB {
 	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
+
+// flushed writes everything queued so far before answering, so a memory
+// tool run on the answer sees all the recording the proxy has released.
+func flushed(e *env, f func() (int, string)) func() (int, string) {
+	return func() (int, string) {
+		if err := e.srv.Flush(context.Background()); err != nil {
+			e.t.Error(err)
+		}
+		return f()
+	}
+}
+
+// toolResults returns the memory tool results sent upstream in a request.
+func toolResults(t *testing.T, r recorded) string {
+	t.Helper()
+	var out []string
+	for _, m := range sentMessages(t, r) {
+		if m["role"] == "tool" {
+			out = append(out, m["content"].(string))
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// TestTurnIsolation checks that memory tools never return the turn being
+// answered (§8.1.3): not its user message, not its system prompt, not its
+// own memory calls. The same events are visible to the next turn.
+func TestTurnIsolation(t *testing.T) {
+	const (
+		sysQ  = `{"role":"system","content":"Answer about the ferry schedule. Persona marker quokka."}`
+		turn1 = `{"role":"user","content":"When does the zanzibar ferry leave?"}`
+		ans1  = `{"role":"assistant","content":"At nine."}`
+		turn2 = `{"role":"user","content":"And the zanzibar ticket price?"}`
+	)
+	for _, tt := range []struct {
+		name, tool, args string
+	}{
+		{"search", tools.Search, `{"query":"zanzibar OR quokka"}`},
+		{"search session", tools.Search, `{"query":"zanzibar","session_id":"iso"}`},
+		{"query v_events", tools.Query, `{"sql":"SELECT actor, content FROM v_events WHERE content LIKE '%zanzibar%' OR content LIKE '%quokka%'"}`},
+		{"query v_sessions", tools.Query, `{"sql":"SELECT session_id, event_count, last_event_at FROM v_sessions WHERE session_id = 'iso'"}`},
+		{"read window", tools.Read, `{"session_id":"iso"}`},
+		{"describe", tools.Describe, `{"include":["store","sessions"]}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t, defaultOpts())
+			hdr := []string{SessionHeader, "iso"}
+
+			// Turn 1: the session is new, so nothing of it may be seen.
+			e.up.push(flushed(e, calls(t, call{"c1", tt.tool, tt.args})), answer(t, "At nine."))
+			if code, body := e.chat(req(sysQ, turn1), hdr...); code != 200 {
+				t.Fatalf("turn 1: %d %s", code, body)
+			}
+			got := toolResults(t, e.up.requests()[1])
+			for _, leak := range []string{"ferry leave", "marker quokka"} {
+				if strings.Contains(got, leak) {
+					t.Errorf("turn 1 result shows the current turn (%q): %s", leak, got)
+				}
+			}
+			if tt.name == "query v_sessions" && !strings.Contains(got, `"rows":[]`) {
+				t.Errorf("turn 1 sees its own session: %s", got)
+			}
+			if tt.name == "describe" && !strings.Contains(got, `"event_count":0`) {
+				t.Errorf("turn 1 store stats count its own events: %s", got)
+			}
+			if tt.name == "search session" && !strings.Contains(got, `"not_found"`) {
+				t.Errorf("turn 1 session should not exist yet: %s", got)
+			}
+
+			// Turn 2: turn 1 is in the past and visible; turn 2's own message is not.
+			e.up.push(flushed(e, calls(t, call{"c2", tt.tool, tt.args})), answer(t, "Ten shillings."))
+			if code, body := e.chat(req(sysQ, turn1, ans1, turn2), hdr...); code != 200 {
+				t.Fatalf("turn 2: %d %s", code, body)
+			}
+			got = toolResults(t, e.up.requests()[3])
+			if strings.Contains(got, "ticket price") {
+				t.Errorf("turn 2 result shows its own question: %s", got)
+			}
+			want := map[string]string{
+				"search": "ferry", "search session": "ferry", "query v_events": "ferry leave",
+				"query v_sessions": `"iso",`, "read window": "ferry leave", "describe": "iso",
+			}[tt.name]
+			if !strings.Contains(got, want) {
+				t.Errorf("turn 2 result misses turn 1 (%q): %s", want, got)
+			}
+
+			// Everything was recorded, in order, once the turns ended.
+			if k := kinds(e.events()); k != "harness/session_start system/message user/message assistant/tool_call* tool/tool_result* assistant/message "+
+				"user/message assistant/tool_call* tool/tool_result* assistant/message" {
+				t.Errorf("events: %s", k)
+			}
+		})
+	}
+}

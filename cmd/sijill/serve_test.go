@@ -21,7 +21,7 @@ import (
 // startServe runs serve on ephemeral ports against a fake upstream and
 // returns the proxy and admin base URLs and a stop function that waits
 // for a clean shutdown.
-func startServe(t *testing.T, storePath string) (proxyURL, adminURL string, stop func()) {
+func startServe(t *testing.T, storePath string, edit ...func(*config.Config)) (proxyURL, adminURL string, stop func()) {
 	t.Helper()
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -32,6 +32,9 @@ func startServe(t *testing.T, storePath string) (proxyURL, adminURL string, stop
 	cfg := config.Default(t.TempDir())
 	cfg.Store.Path = storePath
 	cfg.Proxy.Listen, cfg.Admin.Listen, cfg.Proxy.Upstream = "127.0.0.1:0", "127.0.0.1:0", up.URL+"/v1"
+	for _, e := range edit {
+		e(&cfg)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	addrs := make(chan [2]string, 1)
 	done := make(chan error, 1)
@@ -152,5 +155,34 @@ func TestServeWithoutStore(t *testing.T) {
 	}
 	if got := get(t, a+"/sijill/v1/health"); !strings.Contains(got, `"store":false`) || !strings.Contains(got, `"projections":[]`) {
 		t.Errorf("health: %s", got)
+	}
+}
+
+// TestServeExtraScrubPatterns checks that scrub.extra_patterns reach the
+// store: a custom secret in a chat is stored as [REDACTED:custom_1].
+func TestServeExtraScrubPatterns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sijill.db")
+	p, _, stop := startServe(t, path, func(c *config.Config) {
+		c.Scrub.ExtraPatterns = []string{`\bACME-[0-9]{6}\b`}
+	})
+	resp, err := http.Post(p+"/v1/chat/completions", "application/json",
+		strings.NewReader(`{"model":"m","messages":[{"role":"user","content":"my badge is ACME-123456"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	stop() // drains the recording queue
+
+	ro, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	var content string
+	if err := ro.QueryRow(`SELECT content FROM v_events WHERE actor = 'user'`).Scan(&content); err != nil {
+		t.Fatal(err)
+	}
+	if content != "my badge is [REDACTED:custom_1]" {
+		t.Errorf("stored %q, want the custom pattern scrubbed", content)
 	}
 }

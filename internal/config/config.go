@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -204,6 +205,11 @@ func (c Config) validate() error {
 	}
 	if sm := c.Projector.Summaries; sm.Enabled && (sm.Endpoint == "" || sm.Model == "") {
 		errs = append(errs, errors.New("projector.summaries.enabled needs projector.summaries.endpoint and .model"))
+	}
+	for i, expr := range c.Scrub.ExtraPatterns {
+		if _, err := regexp.Compile(expr); err != nil {
+			errs = append(errs, fmt.Errorf("scrub.extra_patterns[%d]: %w", i, err))
+		}
 	}
 	if c.Projector.Summaries.IdleMinutes < 1 { // 0 would read as "summarize at once", but the summarizer takes 0 as its 15-minute default
 		errs = append(errs, errors.New("projector.summaries.idle_minutes must be >= 1"))

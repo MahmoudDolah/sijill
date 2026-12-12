@@ -12,7 +12,7 @@ import (
 // situation.
 func testErrors(t *testing.T, newBackend func(t *testing.T) Backend) {
 	b := newBackend(t)
-	seedCorpus(t, b)
+	c := seedCorpus(t, b)
 
 	t.Run("invalid_argument", func(t *testing.T) {
 		for _, c := range []struct{ tool, input string }{
@@ -71,6 +71,27 @@ func testErrors(t *testing.T, newBackend func(t *testing.T) Backend) {
 		m = rawCall(t, b, tools.Describe, `{"include":["help"]}`, tokens)
 		if e, _ := m["error"].(map[string]any); e == nil || e["code"] != tools.CodeBudgetExhausted {
 			t.Errorf("after the token budget: %v", m)
+		}
+	})
+
+	t.Run("result over the remaining budget", func(t *testing.T) {
+		// One result may not take the turn past its token budget: the long
+		// event read whole is about 8,000 tokens, over the 2,000 left.
+		budget := tools.NewTurnBudget(tools.Limits{Calls: 8, ResultTokens: 2000, Wall: 10 * time.Second})
+		m := rawCall(t, b, tools.Read, `{"event_ids":["`+c.long+`"],"max_chars_per_event":32768}`, budget)
+		e, _ := m["error"].(map[string]any)
+		if e == nil || e["code"] != tools.CodeInvalidArgument || !strings.Contains(e["message"].(string), "2000") ||
+			!strings.Contains(e["hint"].(string), "max_chars_per_event") {
+			t.Fatalf("oversized read = %v, want invalid_argument naming the tokens left", m)
+		}
+		// The refusal counts as a call and charges only its own size, so a
+		// smaller read still fits.
+		m = rawCall(t, b, tools.Read, `{"event_ids":["`+c.long+`"],"max_chars_per_event":1000}`, budget)
+		if m["error"] != nil {
+			t.Fatalf("smaller read = %v", m)
+		}
+		if r := budget.Remaining(); r.CallsRemaining != 6 || r.ResultTokensRemaining <= 0 {
+			t.Errorf("budget after both calls = %+v", r)
 		}
 	})
 

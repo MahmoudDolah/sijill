@@ -277,7 +277,7 @@ Every tool returns either a result object or `{"error": {"code", "message", "hin
 
 | `code` | Meaning |
 |---|---|
-| `invalid_argument` | Input failed schema validation. |
+| `invalid_argument` | Input failed schema validation, or asked for a result larger than the turn's remaining result budget (§6.8). |
 | `syntax_error` | Search or SQL syntax could not be parsed. |
 | `not_found` | Unknown event or session id. |
 | `forbidden` | SQL tried to write, attach, pragma, or read outside the views. |
@@ -301,6 +301,8 @@ Adapters that run a tool loop on the model's behalf (§8.1) MUST enforce per-tur
 | Wall time spent in memory tools per turn | 10 s |
 
 When a limit is hit, the next memory tool call returns `budget_exhausted` with hint "Answer with what you have." Remaining budget is reported by `memory_describe`.
+
+No single result may take the turn past its result-token limit. A call whose result would be larger than the result tokens left returns `invalid_argument` instead, with a message naming both sizes and a hint to ask for less (fewer ids, a smaller window or `max_chars_per_event`, a lower `limit`). The refusal counts as a call and is charged its own size, so a smaller request can still fit. Without this, one `memory_read` (up to 20 events of 4,000 characters by default) could overshoot the limit several times over.
 
 ---
 

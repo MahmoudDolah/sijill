@@ -49,6 +49,9 @@ type TurnBudget struct {
 // NewTurnBudget returns a fresh budget for one user turn.
 func NewTurnBudget(l Limits) *TurnBudget { return &TurnBudget{limits: l} }
 
+// resultTokens estimates a result's tokens as bytes/4, rounded up (§6.8).
+func resultTokens(bytes int) int { return (bytes + 3) / 4 }
+
 var errExhausted = errors.New("memory budget for this turn is used up")
 
 // Begin implements Budget.
@@ -66,7 +69,7 @@ func (b *TurnBudget) Begin() error {
 func (b *TurnBudget) End(resultBytes int, elapsed time.Duration) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.tokens += (resultBytes + 3) / 4
+	b.tokens += resultTokens(resultBytes)
 	b.wall += elapsed
 }
 

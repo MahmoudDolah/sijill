@@ -10,6 +10,8 @@ import (
 	"os/signal"
 	"sort"
 	"syscall"
+
+	"github.com/MahmoudDolah/sijill"
 )
 
 // Exit codes.
@@ -44,6 +46,7 @@ func commands() map[string]command {
 		"redact":   {"Redact events by id, session or time range", stdinCommand(redactCmd)},
 		"project":  {"Run the projector once, or rebuild a projection", projectCmd},
 		"doctor":   {"Check SQLite capabilities, schema version and integrity", doctor},
+		"skill":    {"Print SKILL.md: the views and read-only commands, for shell agents", skillCmd},
 	}
 }
 
@@ -89,4 +92,14 @@ func main() {
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code) // os.Exit skips deferred calls, so stop() runs explicitly first
+}
+
+// skillCmd prints the embedded SKILL.md (SPEC §8.3).
+func skillCmd(_ context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		fmt.Fprintln(stderr, "usage: sijill skill")
+		return exitUsage
+	}
+	fmt.Fprint(stdout, sijill.Skill)
+	return exitOK
 }

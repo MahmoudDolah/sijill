@@ -2,6 +2,8 @@
 
 ## 0.1.0-draft — 2026-12-06
 
+- §8.3: `SKILL.md` ships: embedded in the binary (`sijill skill`) and in each release archive, written as an agent skill. §10 is marked as not implemented in the 0.1 reference (the config key is accepted and warned about), so spec and code no longer disagree.
+
 - §8.1.2, §8.1.8: chain hashes use canonical tool-call arguments (parsed and re-encoded with sorted keys), and health reports `divergences`. Before, a client that re-serialized the arguments it got back diverged on every turn, so each turn replayed the history after the first tool call and the log grew quadratically. Chains saved by an older build hash differently from the first message with tool calls, so each such session diverges once after the upgrade.
 
 - §8.1.3: overlapping requests of one conversation. Session lookup and the chain claim are one atomic step, a response is chained after its own request's messages, and a session's turns are written in claim order. Before, two overlapping requests could both record the same new messages, the later response was chained after the earlier one so the next turn diverged and replayed history, and a retry's response could be logged before the question it answered.

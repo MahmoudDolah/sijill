@@ -5,6 +5,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/MahmoudDolah/sijill"
 )
 
 func TestUsage(t *testing.T) {
@@ -33,5 +35,15 @@ func TestUsage(t *testing.T) {
 				t.Errorf("stderr = %q, want %q", stderr.String(), tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestSkill(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"skill"}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if stdout.String() != sijill.Skill || !strings.HasPrefix(stdout.String(), "---\nname: sijill-memory") {
+		t.Errorf("sijill skill printed %.80q", stdout.String())
 	}
 }

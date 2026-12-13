@@ -466,8 +466,9 @@ Exposes the four tools over MCP (stdio and Streamable HTTP), targeting the curre
 | `sijill redact --event <id> \| --session <id> \| --before <ts> \| --after <ts> [--dry-run] [--yes] [--vacuum]` | Redaction (§11.2). Lists the targets and asks for confirmation before writing unless `--yes`; `--dry-run` only lists them; `--vacuum` compacts the file afterwards (alone, it only compacts). Never exposed as a model tool. |
 | `sijill project [--rebuild <projection>]` | Run the projector once, or force a full rebuild. |
 | `sijill doctor` | Check FTS5/JSON support, schema version, integrity, projection status. |
+| `sijill skill` | Print `SKILL.md`. |
 
-A `SKILL.md` describing the views and commands SHOULD ship with the binary for shell-based agents.
+A `SKILL.md` describing the views and commands SHOULD ship with the binary for shell-based agents. The reference embeds it (`sijill skill` prints it) and puts it in every release archive; it is written as an agent skill (YAML front matter with `name` and `description`), and a test checks that it names every view in §5.
 
 ---
 
@@ -565,6 +566,8 @@ No one, in normal operation: the projector runs in the background inside `sijill
 ---
 
 ## 10. Telemetry
+
+*Not implemented in the 0.1 reference.* It accepts `telemetry.otlp_endpoint` and warns at startup that the key is ignored. The health endpoint (§8.1.8) carries the recording and projection counters meanwhile.
 
 - The binary SHOULD export OpenTelemetry traces and metrics over OTLP when configured.
 - Tool executions are spans named `execute_tool {tool name}` with GenAI attributes (Appendix A). Proxy upstream calls are spans named `chat {model}`.

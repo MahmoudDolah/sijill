@@ -191,6 +191,38 @@ func testRedaction(t *testing.T, newBackend func(t *testing.T) Backend) {
 		}
 	})
 
+	t.Run("dry run", func(t *testing.T) {
+		b := newBackend(t)
+		res := mustAppend(t, b.Store,
+			msg("s1", "2026-12-01T10:00:00Z", "dry one"), msg("s2", "2026-12-01T10:00:01Z", "dry two"),
+			msg("s2", "2026-12-03T10:00:00Z", "dry three"))
+		rr, err := b.Store.Redact(ctx, store.RedactRequest{
+			Target: store.RedactTarget{Before: "2026-12-02T00:00:00Z"}, Reason: "password=hunter22", DryRun: true})
+		if err != nil {
+			t.Fatalf("dry run: %v", err)
+		}
+		if !rr.DryRun || rr.RedactionEventID != "" || len(rr.EventIDs) != 2 || rr.EventIDs[0] != res[0].EventID ||
+			strings.Join(rr.SessionIDs, ",") != "s1,s2" {
+			t.Errorf("dry run result = %+v, want events %s and %s in s1,s2", rr, res[0].EventID, res[1].EventID)
+		}
+		if n := count(t, b, `SELECT count(*) FROM events WHERE redacted = 1 OR kind = 'redaction'`); n != 0 {
+			t.Errorf("a dry run changed %d events", n)
+		}
+		if got := ftsMatch(t, b, "dry"); len(got) != 3 {
+			t.Errorf("FTS after a dry run finds %d events, want 3", len(got))
+		}
+
+		// The real run records the reason scrubbed (§11.1).
+		rr, err = b.Store.Redact(ctx, store.RedactRequest{
+			Target: store.RedactTarget{Before: "2026-12-02T00:00:00Z"}, Reason: "password=hunter22"})
+		if err != nil || len(rr.EventIDs) != 2 {
+			t.Fatalf("redact = %+v, %v", rr, err)
+		}
+		if red := mustGet(t, b.Store, rr.RedactionEventID); strings.Contains(string(red.Payload), "hunter22") {
+			t.Errorf("redaction event stores the reason unscrubbed: %s", red.Payload)
+		}
+	})
+
 	t.Run("errors", func(t *testing.T) {
 		b := newBackend(t)
 		mustAppend(t, b.Store, msg("s1", "2026-12-01T10:00:00Z", "keep"))

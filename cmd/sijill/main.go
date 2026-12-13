@@ -14,10 +14,9 @@ import (
 
 // Exit codes.
 const (
-	exitOK             = 0
-	exitFailure        = 1
-	exitUsage          = 2
-	exitNotImplemented = 3
+	exitOK      = 0
+	exitFailure = 1
+	exitUsage   = 2
 )
 
 type command struct {
@@ -42,18 +41,9 @@ func commands() map[string]command {
 		"read":     {"Read events by id, window or range (memory_read)", tool("read")},
 		"query":    {"Run one read-only SQL SELECT against the views (memory_query)", tool("query")},
 		"import":   {"Import transcripts (claude-code)", importCmd},
-		"redact":   {"Redact events by id, session or time range", notImplemented("redact")},
+		"redact":   {"Redact events by id, session or time range", stdinCommand(redactCmd)},
 		"project":  {"Run the projector once, or rebuild a projection", projectCmd},
 		"doctor":   {"Check SQLite capabilities, schema version and integrity", doctor},
-	}
-}
-
-// notImplemented returns a closure that remembers name; each stub reports
-// which subcommand was called.
-func notImplemented(name string) func(context.Context, []string, io.Writer, io.Writer) int {
-	return func(_ context.Context, _ []string, _, stderr io.Writer) int {
-		fmt.Fprintf(stderr, "sijill %s: not implemented\n", name)
-		return exitNotImplemented
 	}
 }
 

@@ -256,3 +256,54 @@ func TestServeRefusesBrowsers(t *testing.T) {
 		t.Errorf("recorded %d notes and %d other events, want only the program's note", notes, others)
 	}
 }
+
+// TestServeAdminRedact redacts through POST /sijill/v1/redact (§11.2):
+// a dry run changes nothing, the real run clears the event, and bad or
+// unknown targets get the matching error code.
+func TestServeAdminRedact(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sijill.db")
+	_, a, stop := startServe(t, path)
+	defer stop()
+	post := func(url, body string) (int, string) {
+		t.Helper()
+		resp, err := http.Post(url, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	code, body := post(a+"/sijill/v1/events", `{"events":[{"session_id":"s1","ts":"2026-12-12T00:00:00Z","actor":"user",`+
+		`"kind":"note","content":"the vault code is 4711","source":{"adapter":"test"}}]}`)
+	if code != http.StatusOK {
+		t.Fatalf("append: %d %s", code, body)
+	}
+	tests := []struct {
+		name, body string
+		wantCode   int
+		wantBody   string
+	}{
+		{"dry run", `{"target":{"session_id":"s1"},"dry_run":true}`, http.StatusOK, `"dry_run":true`},
+		{"unknown field", `{"target":{"session":"s1"}}`, http.StatusBadRequest, "invalid_argument"},
+		{"no target", `{"target":{}}`, http.StatusBadRequest, "invalid_argument"},
+		{"unknown session", `{"target":{"session_id":"nope"}}`, http.StatusNotFound, "not_found"},
+		{"redact", `{"target":{"session_id":"s1"},"reason":"test"}`, http.StatusOK, `"redaction_event_id"`},
+	}
+	for _, tt := range tests {
+		code, body := post(a+"/sijill/v1/redact", tt.body)
+		if code != tt.wantCode || !strings.Contains(body, tt.wantBody) {
+			t.Errorf("%s: %d %s, want %d with %s", tt.name, code, body, tt.wantCode, tt.wantBody)
+		}
+	}
+	ro, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	var redacted int
+	_ = ro.QueryRow(`SELECT count(*) FROM events WHERE session_id = 's1' AND redacted = 1`).Scan(&redacted)
+	if redacted != 1 {
+		t.Errorf("%d redacted events in s1, want 1 (the dry run must not count)", redacted)
+	}
+}

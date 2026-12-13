@@ -279,7 +279,19 @@ Sijill keeps everything that goes through the proxy, word for word, so it's wort
   These are replaced with `[REDACTED:custom_1]`, `custom_2` and so on, in list order. Scrubbing only applies to new writes; it doesn't change what's already stored.
 - **Never stored:** the `Authorization` header. It's passed to the model server and nowhere else.
 - **Nothing leaves your machine** except requests to your model server and, if you turn on summaries, to the summaries endpoint.
-- **Deleting.** Removing chosen events (`sijill redact`) isn't implemented yet. Until it is, the only way to remove data is to stop `serve` and delete the store file with its `-wal` and `-shm` files. That deletes everything.
+- **Deleting.** `sijill redact` clears the content of chosen events: by id, by session, or by time range. It can run while `serve` is running. It first lists what it would clear and asks before doing it:
+
+  ```sh
+  bin/sijill redact --session proxy:01JF… --dry-run          # list only
+  bin/sijill redact --event 01JF… --event 01JG… --reason "pasted a key"
+  bin/sijill redact --after 2026-12-01T00:00:00Z --before 2026-12-02T00:00:00Z --yes
+  ```
+
+  Selectors combine: `--session X --after T` clears that session's events from `T` on. The event ids, sessions and times stay, so search results and `memory_read` show `redacted: true` where something was removed; the text is gone from the store, the search index and anything derived from it (facts, titles, summaries). Redaction can't be undone.
+
+  After a large redaction, `bin/sijill redact --vacuum` rebuilds the file so it shrinks; it needs free disk space about the size of the store. Copies and backups of the store file still hold the old content.
+
+  Programs can do the same on the admin port: `POST /sijill/v1/redact` with `{"target": {"session_id": "…"}, "reason": "…", "dry_run": true}`.
 
 ## Running it day to day
 
@@ -356,7 +368,6 @@ An 8B model is a better starting point than a 4B one.
 
 ## Not there yet
 
-- `sijill redact` (removing events from the store) is specified but not implemented.
 - OpenTelemetry export is specified but not implemented.
 - The MCP server, for clients that take MCP tools instead of going through a proxy, is planned for v0.2.
 - The proxy speaks the Chat Completions API only, not the Responses API or Anthropic's Messages API.

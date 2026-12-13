@@ -9,7 +9,7 @@ An open, model-agnostic memory layer for LLM agents.
 - **Caches, not memories.** An L0 hot cache and L1 scent index speed things up, but are always rebuildable from the log.
 - **Any model.** The first adapter is an OpenAI-compatible proxy that sits in front of llama.cpp, vLLM, Ollama, LM Studio or a hosted API, with no client changes.
 
-Status: specification draft 0.1. Everything in v0.1 except redaction and telemetry export is implemented: the store, the four tools and CLI, the Claude Code importer, the proxy (streaming included), the projector, model-written session summaries, and the eval harness. First results are in [`eval/results/`](eval/results/README.md). The MCP server is planned for v0.2.
+Status: specification draft 0.1. Everything in v0.1 except telemetry export is implemented: the store, the four tools and CLI, redaction, the Claude Code importer, the proxy (streaming included), the projector, model-written session summaries, and the eval harness. First results are in [`eval/results/`](eval/results/README.md). The MCP server is planned for v0.2.
 
 ## Quick start
 

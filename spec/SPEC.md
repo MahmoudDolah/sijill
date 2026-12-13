@@ -325,6 +325,18 @@ Content-Type: application/json
 
 Store-assigned fields (`event_id`, `seq`, `ingested_at`, `content_truncated`, `blob_sha256`, `redacted`, `schema_version`) MUST be ignored if supplied.
 
+The admin listener also serves redaction (§11.2), which is not an append and never reachable by a model:
+
+```
+POST /sijill/v1/redact
+Content-Type: application/json
+
+{"target": {"event_ids": [...], "session_id": "...", "before": "<ts>", "after": "<ts>"}, "reason": "...", "dry_run": false}
+→ 200 {"redaction_event_id", "event_ids": [...], "session_ids": [...], "dry_run": bool}
+```
+
+Unknown body fields are `invalid_argument` (a misspelled selector must not change the target); an unknown event or session is `not_found` (404).
+
 ### 7.2 Validation
 
 Events MUST validate against `schemas/event.schema.json`. Store-assigned fields are removed before validation, so a supplied value is ignored rather than rejected (§7.1). Events of kind `redaction` are rejected with `invalid_argument`: only the redaction operation (§11.2) writes them. A batch is all-or-nothing. JSON Schema 2020-12 treats `format` as an annotation by default, so implementations MUST either enable format assertion or parse `ts` explicitly; an unparseable `ts` is `invalid_argument`.
@@ -449,7 +461,7 @@ Exposes the four tools over MCP (stdio and Streamable HTTP), targeting the curre
 | `sijill serve` | Run the proxy (and admin API). |
 | `sijill describe` / `search` / `read` / `query` | The four tools, JSON in and out (`--json`) or human-readable. |
 | `sijill import claude-code [path]` | Import transcripts. |
-| `sijill redact --event <id> \| --session <id> \| --before <ts>` | Redaction (§11.2). Never exposed as a model tool. |
+| `sijill redact --event <id> \| --session <id> \| --before <ts> \| --after <ts> [--dry-run] [--yes] [--vacuum]` | Redaction (§11.2). Lists the targets and asks for confirmation before writing unless `--yes`; `--dry-run` only lists them; `--vacuum` compacts the file afterwards (alone, it only compacts). Never exposed as a model tool. |
 | `sijill project [--rebuild <projection>]` | Run the projector once, or force a full rebuild. |
 | `sijill doctor` | Check FTS5/JSON support, schema version, integrity, projection status. |
 
@@ -570,11 +582,11 @@ No one, in normal operation: the projector runs in the background inside `sijill
 
 ### 11.2 Redaction
 
-- Redaction targets events by id, by session, or by time range, via CLI or admin API only.
+- Redaction targets events by id, by session, or by time range (`ts < before`, `ts >= after`), via CLI or admin API only (§7.1, §8.3). Given selectors combine with AND. A dry run reports the target events and their sessions and changes nothing; the CLI always does one and asks before redacting.
 - It appends a `redaction` event (actor `harness`) to the reserved session `sijill:admin`, so redaction never changes the shape of the sessions it targets. Events of kind `redaction` and events already redacted are never targets.
 - In the same transaction, for each target event it sets `redacted=1` and clears `content`, `payload`, `attrs` and `blob_sha256` (the only UPDATE the storage layer allows), deletes its FTS entry so that its tokens leave the index's stored data (not only its search results; the reference uses FTS5's `secure-delete` option), deletes its blob (if no other event references the blob), recomputes values copied from it into the `sessions` projection (`project`, from the remaining `session_start` events), deletes cached model outputs that used it (`llm_cache_sources`), and invalidates derived rows via `provenance` (§9.5): rows that can be recomputed are marked stale with their derived values cleared until the projector recomputes them, and entity rows pointing at the event are deleted.
-- The `redaction` event itself records only targets and reason, never the redacted content.
-- With `secure_delete=ON`, SQLite overwrites the freed content on disk. After the transaction the store checkpoints its write-ahead log (reference: `PRAGMA wal_checkpoint(TRUNCATE)`), so old pages do not linger in the WAL file. Operators SHOULD run `VACUUM` after large redactions.
+- The `redaction` event itself records only targets, the count and the reason, never the redacted content. The reason is free text and is scrubbed (§11.1) like any write.
+- With `secure_delete=ON`, SQLite overwrites the freed content on disk. After the transaction the store checkpoints its write-ahead log (reference: `PRAGMA wal_checkpoint(TRUNCATE)`), so old pages do not linger in the WAL file. Operators SHOULD run `VACUUM` after large redactions (`sijill redact --vacuum`). Copies and backups of the store are not reached (§11.3); the CLI says so after each redaction.
 - Event ids, sessions, `seq`, `ts`, `actor` and `kind` remain, so the log's shape is preserved and the model can see that something was removed.
 
 ### 11.3 Backups and crypto-shredding *(informative)*

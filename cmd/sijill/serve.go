@@ -141,9 +141,15 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, ready func(
 		_ = proxyLn.Close()
 		return err
 	}
+	// Both listeners refuse browsers and unknown Host names (§8.1.8); the
+	// admin API, which writes to the log, also wants JSON and, when set, a token.
+	proxyHandler := proxy.Guard(px.Handler(), proxy.GuardOptions{AllowedHosts: cfg.Proxy.AllowedHosts, Logger: log})
+	adminHandler := proxy.Guard(proxy.AdminHandler(admin, px), proxy.GuardOptions{
+		AllowedHosts: cfg.Admin.AllowedHosts, Token: cfg.Admin.Token, RequireJSON: true, Logger: log,
+	})
 	servers := []*http.Server{
-		{Handler: px.Handler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelError)},
-		{Handler: proxy.AdminHandler(admin, px), ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelError)},
+		{Handler: proxyHandler, ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelError)},
+		{Handler: adminHandler, ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelError)},
 	}
 	errc := make(chan error, 2)
 	for i, ln := range []net.Listener{proxyLn, adminLn} {

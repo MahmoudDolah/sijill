@@ -47,6 +47,9 @@ type Proxy struct {
 	// QueueSize bounds the async write queue (§8.1.3). Not in the §12
 	// example; an implementation detail with a default.
 	QueueSize int `yaml:"queue_size"`
+	// AllowedHosts are names, besides IP addresses and localhost, that
+	// clients may use in the Host header (§8.1.8).
+	AllowedHosts []string `yaml:"allowed_hosts"`
 }
 
 // Budget holds the per-turn memory limits (SPEC §6.8).
@@ -58,7 +61,11 @@ type Budget struct {
 
 // Admin is the admin API section (SPEC §7.1).
 type Admin struct {
-	Listen string `yaml:"listen"`
+	Listen       string   `yaml:"listen"`
+	AllowedHosts []string `yaml:"allowed_hosts"`
+	// Token, when set, is required as a bearer token on every admin request
+	// (§8.1.8). Set it with SIJILL_ADMIN_TOKEN to keep it out of the file.
+	Token string `yaml:"token"`
 }
 
 // Projector is the projector section (SPEC §9).

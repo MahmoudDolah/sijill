@@ -43,8 +43,9 @@ type Store struct {
 }
 
 // minSQLiteVersion is the oldest SQLite the reference DDL supports, in
-// SQLite's X*1000000 + Y*1000 + Z form.
-const minSQLiteVersion = 3035000
+// SQLite's X*1000000 + Y*1000 + Z form: 3.43 added FTS5's secure-delete
+// option, which redaction relies on (SPEC §11.2).
+const minSQLiteVersion = 3043000
 
 // versionNumber turns "3.54.1" into 3054001.
 func versionNumber(v string) (int, error) {
@@ -128,8 +129,15 @@ func (s *Store) init(ctx context.Context) error {
 	return s.migrate(ctx)
 }
 
-// Close closes both connection pools.
+// Close runs PRAGMA optimize, which gathers the statistics the query
+// planner needs as the store grows (SQLite's advice for long-lived
+// connections), and closes both connection pools.
 func (s *Store) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := s.writer.ExecContext(ctx, `PRAGMA analysis_limit = 400; PRAGMA optimize`); err != nil {
+		s.log.Warn("PRAGMA optimize at close failed", "err", err)
+	}
 	return errors.Join(s.reader.Close(), s.writer.Close())
 }
 
@@ -146,7 +154,7 @@ func checkCapabilities(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("capability check: %w", err)
 	}
 	if n, err := versionNumber(version); err != nil || n < minSQLiteVersion {
-		return fmt.Errorf("SQLite %s is older than the required 3.35.0", version)
+		return fmt.Errorf("SQLite %s is older than the required 3.43.0", version)
 	}
 	if fts5 != 1 {
 		return errors.New("SQLite was built without FTS5")
@@ -205,6 +213,7 @@ func migrations() []migration {
 			return err
 		}},
 		{"0002 session titles and read-time staleness", sqlStep("0002_titles_staleness.sql")},
+		{"0003 FTS secure-delete and indexed v_tool_calls", sqlStep("0003_fts_secure_delete_tool_calls.sql")},
 	}
 }
 

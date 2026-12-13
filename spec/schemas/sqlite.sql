@@ -1,5 +1,6 @@
 -- Sijill reference SQLite schema, spec v0.1.0-draft
--- Requires SQLite >= 3.35 with FTS5 and JSON1 (check at startup, SPEC §4.1 S5).
+-- Requires SQLite >= 3.43 with FTS5 and JSON1 (check at startup, SPEC §4.1 S5);
+-- 3.43 is the first with FTS5's secure-delete option.
 --
 -- Connection settings the store applies on open (not part of this file):
 --   PRAGMA journal_mode = WAL;
@@ -97,6 +98,9 @@ CREATE VIRTUAL TABLE events_fts USING fts5(
   content_rowid = 'id',
   tokenize = 'porter unicode61'
 );
+-- Deleting a row (redaction) removes its tokens from the index at once, instead of
+-- leaving them in old segments until a merge (SPEC §11.2).
+INSERT INTO events_fts (events_fts, rank) VALUES ('secure-delete', 1);
 
 CREATE TRIGGER events_fts_ai AFTER INSERT ON events
 BEGIN
@@ -300,20 +304,29 @@ LEFT JOIN l1_session_titles st
                            WHERE projection = 'l1_session_titles');
 
 CREATE VIEW v_tool_calls AS
-SELECT c.event_id                               AS call_event_id,
-       r.event_id                               AS result_event_id,
+SELECT c.event_id                                                AS call_event_id,
+       coalesce(rp.event_id, ri.event_id)                        AS result_event_id,
        c.session_id,
        c.ts,
        c.name,
-       json_extract(c.payload, '$.arguments')   AS arguments,
-       json_extract(r.payload, '$.is_error')    AS is_error,
-       substr(r.content, 1, 500)                AS result_excerpt
+       json_extract(c.payload, '$.arguments')                    AS arguments,
+       json_extract(coalesce(rp.payload, ri.payload), '$.is_error') AS is_error,
+       substr(coalesce(rp.content, ri.content), 1, 500)          AS result_excerpt
 FROM events c
-LEFT JOIN events r                                      -- parent_id survives redaction; tool_call_id does not
-       ON r.session_id = c.session_id
-      AND r.kind = 'tool_result'
-      AND (r.parent_id = c.event_id
-           OR json_extract(r.payload, '$.tool_call_id') = json_extract(c.payload, '$.tool_call_id'))
+-- A call's result is the tool_result linked by parent_id (which survives redaction),
+-- else an unlinked one with the same tool_call_id. Each join is one index search
+-- (events_parent, events_tool_call; the kind IN (...) term lets the planner use that
+-- partial index). Joins, not correlated subqueries: SQLite authorizes reads in a
+-- view's correlated subqueries without the view's name in some queries (count(*)),
+-- and memory_query's authorizer (SPEC §5.1) then denies them.
+LEFT JOIN events rp
+       ON rp.parent_id = c.event_id AND rp.kind = 'tool_result'
+LEFT JOIN events ri
+       ON rp.id IS NULL
+      AND ri.session_id = c.session_id
+      AND json_extract(ri.payload, '$.tool_call_id') = json_extract(c.payload, '$.tool_call_id')
+      AND ri.kind IN ('tool_call','tool_result') AND ri.kind = 'tool_result'
+      AND ri.parent_id IS NULL
 WHERE c.kind = 'tool_call' AND c.internal = 0;
 
 CREATE VIEW v_feedback AS

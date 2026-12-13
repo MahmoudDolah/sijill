@@ -91,7 +91,7 @@ func AdminHandler(st Ingester, proxy *Server) http.Handler {
 		}
 	})
 	mux.HandleFunc("GET /sijill/v1/health", func(w http.ResponseWriter, r *http.Request) {
-		queued, dropped, failed := proxy.Stats()
+		stats := proxy.Stats()
 		projections := []store.ProjectionStatus{}
 		if st != nil {
 			ps, err := st.Projections(r.Context())
@@ -102,8 +102,8 @@ func AdminHandler(st Ingester, proxy *Server) http.Handler {
 			projections = append(projections, ps...)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"store": st != nil, "queued_writes": queued, "dropped_writes": dropped, "failed_writes": failed,
-			"projections": projections,
+			"store": st != nil, "queued_writes": stats.QueuedWrites, "dropped_writes": stats.DroppedWrites,
+			"failed_writes": stats.FailedWrites, "divergences": stats.Divergences, "projections": projections,
 		})
 	})
 	return mux

@@ -192,8 +192,8 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, ready func(
 	}
 	stopProjector()
 	projectors.Wait() // before the deferred closers close the store
-	if _, dropped, failed := px.Stats(); dropped+failed > 0 {
-		log.Warn("some recording was lost", "dropped_writes", dropped, "failed_writes", failed)
+	if st := px.Stats(); st.DroppedWrites+st.FailedWrites > 0 {
+		log.Warn("some recording was lost", "dropped_writes", st.DroppedWrites, "failed_writes", st.FailedWrites)
 	}
 	if errors.Is(serveErr, http.ErrServerClosed) {
 		serveErr = nil

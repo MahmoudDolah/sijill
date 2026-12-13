@@ -363,6 +363,7 @@ An 8B model is a better starting point than a 4B one.
 | `421 unrecognized Host header` | The client reached Sijill by a name other than an IP address or `localhost`. Add the name to `proxy.allowed_hosts` or `admin.allowed_hosts`. |
 | `415 Content-Type must be application/json` on the admin port | Add `-H 'Content-Type: application/json'`. |
 | `dropped_writes` above 0 in health | The write queue filled up. Raise `proxy.queue_size`, or check the disk. |
+| `divergences` in health rises with every turn | A client rewrites its history on each request (it edits, trims or re-formats earlier messages), so each turn replays the history and records it again. Send `X-Sijill-Session` and check what the client changes; the `serve` log names the session. |
 | `failed_writes` above 0 in health | A turn could not be written (the `serve` log says why). It is recorded with the conversation's next request. |
 
 `serve` logs warnings and errors (upstream failures, dropped writes, ignored headers) to stderr. It never logs request or response content.

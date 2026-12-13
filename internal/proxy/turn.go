@@ -83,6 +83,13 @@ func (t *turn) identify() {
 	}
 	t.matched, t.stored = m.matched, m.stored
 	t.diverged = m.known && m.matched < m.stored
+	if t.diverged {
+		// Counted, so a client that rewrites its history every turn (and
+		// makes the log grow quadratically) shows in health. No content.
+		n := t.s.diverged.Add(1)
+		t.s.log.Info("request history diverged from its session; replaying", "session", t.session,
+			"kept", t.matched, "dropped", t.stored-t.matched, "divergences_total", n)
+	}
 }
 
 // recordRequest holds the request's new messages (§8.1.3): everything

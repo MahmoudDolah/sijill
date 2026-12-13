@@ -69,7 +69,7 @@ func TestFailedWriteIsRecordedLater(t *testing.T) {
 	e.chat(req(sys, user1))
 	fs.fail.Store(true)
 	e.chat(req(sys, user1, ansA, user2))
-	if _, _, failed := srv.Stats(); failed != 1 {
+	if failed := srv.Stats().FailedWrites; failed != 1 {
 		t.Errorf("failed writes = %d, want 1 (one per turn)", failed)
 	}
 	if got := kinds(e.events()); got != "harness/session_start system/message user/message assistant/message" {

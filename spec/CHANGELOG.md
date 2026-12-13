@@ -2,6 +2,8 @@
 
 ## 0.1.0-draft — 2026-12-06
 
+- §8.1.2, §8.1.8: chain hashes use canonical tool-call arguments (parsed and re-encoded with sorted keys), and health reports `divergences`. Before, a client that re-serialized the arguments it got back diverged on every turn, so each turn replayed the history after the first tool call and the log grew quadratically. Chains saved by an older build hash differently from the first message with tool calls, so each such session diverges once after the upgrade.
+
 - §8.1.3: overlapping requests of one conversation. Session lookup and the chain claim are one atomic step, a response is chained after its own request's messages, and a session's turns are written in claim order. Before, two overlapping requests could both record the same new messages, the later response was chained after the earlier one so the next turn diverged and replayed history, and a retry's response could be logged before the question it answered.
 
 - §8.1.3, §8.1.8: a turn is recorded as one transaction holding its events and its chain update, and a failed write takes the turn's messages back out of the in-memory chain, so the next request records them. Before, each event was its own transaction and the chain was saved even when an event failed, so the failed messages were never recorded, and a crash between events and chain recorded them twice. `dropped_writes` and `failed_writes` now count turns. §4.1 S6 allows `synchronous=NORMAL` in WAL mode, which the reference now uses (about 2.7× faster recording with batching, measured in the M0–M8 review).

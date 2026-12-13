@@ -3,6 +3,7 @@ package proxy
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"slices"
 	"strings"
 	"sync"
@@ -11,17 +12,34 @@ import (
 )
 
 // normalize is the SPEC §8.1.2 reference normalization: role, text,
-// tool_call_id, and each tool call's id, name and arguments, trimmed and
-// separated by zero bytes.
+// tool_call_id, and each tool call's id, name and canonical arguments,
+// trimmed and separated by zero bytes.
 func normalize(m message) string {
 	parts := []string{m.Role, strings.TrimSpace(text(m.Content)), m.ToolCallID}
 	for _, c := range m.ToolCalls {
-		parts = append(parts, c.ID, c.Function.Name, strings.TrimSpace(c.args()))
+		parts = append(parts, c.ID, c.Function.Name, canonicalArgs(c.args()))
 	}
 	for i := range parts {
 		parts[i] = strings.TrimSpace(parts[i])
 	}
 	return strings.Join(parts, "\x00")
+}
+
+// canonicalArgs re-encodes a tool call's JSON arguments with sorted keys,
+// no insignificant whitespace and numbers as float64, so a client that
+// parses and re-serializes the arguments it got back still matches the
+// chain (§8.1.2). Arguments that are not JSON are only trimmed.
+func canonicalArgs(args string) string {
+	args = strings.TrimSpace(args)
+	var v any
+	if json.Unmarshal([]byte(args), &v) != nil {
+		return args
+	}
+	out, err := json.Marshal(v) // encoding/json writes map keys sorted
+	if err != nil {
+		return args
+	}
+	return string(out)
 }
 
 // chainHashes returns hash_1..hash_n for msgs, continuing from prev ("" for

@@ -379,7 +379,7 @@ In order of precedence:
 
 Session hash chains MUST be persisted (they are rebuildable from the log) so sessions survive restarts.
 
-Normalization (reference): a message hashes as its `role`, its text (a string `content`, or the `text` parts of an array joined by newlines, other parts as their compact JSON), its `tool_call_id`, and each tool call's `id`, `name` and `arguments` string, each trimmed and separated by a zero byte. Hashes cover the messages as the client sent them, before any injection (§8.1.4, §8.1.5). After a response, the returned assistant message is added to the chain, so the client's next request matches it. When several sessions share the longest matching prefix, the most recently active one wins.
+Normalization (reference): a message hashes as its `role`, its text (a string `content`, or the `text` parts of an array joined by newlines, other parts as their compact JSON), its `tool_call_id`, and each tool call's `id`, `name` and canonical arguments, each trimmed and separated by a zero byte. Canonical arguments are the `arguments` JSON parsed and re-encoded with sorted object keys, no insignificant whitespace, and numbers as IEEE 754 doubles, so a client that parses the arguments it received and serializes them again still matches; arguments that are not valid JSON are used as sent, trimmed. Hashes cover the messages as the client sent them, before any injection (§8.1.4, §8.1.5). After a response, the returned assistant message is added to the chain, so the client's next request matches it. When several sessions share the longest matching prefix, the most recently active one wins.
 
 #### 8.1.3 Recording
 
@@ -448,7 +448,7 @@ The rules in detail:
 - Secret scrubbing (§11.1) runs before any write.
 - **Fail open (I4).** If the store is unavailable, or a memory tool fails with `unavailable` or `internal`, the proxy forwards the request without memory tools and L0, and the user's request still completes.
 - Upstream errors are returned to the client unchanged.
-- `GET /sijill/v1/health` (admin listener) returns `store` (whether memory is available), the recording queue counters `queued_writes`, `dropped_writes` and `failed_writes`, and `projections`: one object per projection with `name`, `version`, `status`, `generation`, `watermark` and `lag` (log positions not yet processed). A client that has just ingested events knows a projection has caught up when its `lag` is 0. `projections` is empty when the store is unavailable.
+- `GET /sijill/v1/health` (admin listener) returns `store` (whether memory is available), the recording queue counters `queued_writes`, `dropped_writes` and `failed_writes`, `divergences` (requests whose history diverged from their session's chain since start, §8.1.3; one that climbs with every turn means a client rewrites its history and the log grows with each replay), and `projections`: one object per projection with `name`, `version`, `status`, `generation`, `watermark` and `lag` (log positions not yet processed). A client that has just ingested events knows a projection has caught up when its `lag` is 0. `projections` is empty when the store is unavailable.
 
 ### 8.2 MCP server (planned, v0.2)
 

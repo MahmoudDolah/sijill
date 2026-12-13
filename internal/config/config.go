@@ -234,8 +234,10 @@ func (c Config) validate() error {
 			errs = append(errs, fmt.Errorf("scrub.extra_patterns[%d]: %w", i, err))
 		}
 	}
-	if c.Projector.Summaries.IdleMinutes < 1 { // 0 would read as "summarize at once", but the summarizer takes 0 as its 15-minute default
-		errs = append(errs, errors.New("projector.summaries.idle_minutes must be >= 1"))
+	// Checked only when summaries run, the one place it is read. 0 would read
+	// as "summarize at once", but the summarizer takes 0 as its 15-minute default.
+	if sm := c.Projector.Summaries; c.Projector.Enabled && sm.Enabled && sm.IdleMinutes < 1 {
+		errs = append(errs, errors.New("projector.summaries.idle_minutes must be >= 1 when summaries are enabled"))
 	}
 	return errors.Join(errs...)
 }

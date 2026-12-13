@@ -608,6 +608,8 @@ telemetry:
   otlp_endpoint: ""
 ```
 
+`projector.summaries.idle_minutes` must be at least 1 when summaries run (`projector.enabled` and `projector.summaries.enabled`). It is not checked otherwise, since nothing reads it.
+
 ---
 
 ## 13. Conformance

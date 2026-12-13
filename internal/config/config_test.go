@@ -85,7 +85,7 @@ func TestErrors(t *testing.T) {
 		{"bad env int", "", "SIJILL_PROXY_L0_MAX_TOKENS=lots", "SIJILL_PROXY_L0_MAX_TOKENS"},
 		{"bad value", "proxy:\n  queue_size: 0\n", "", "queue_size"},
 		{"bad pattern", "scrub:\n  extra_patterns: [\"(\"]\n", "", "extra_patterns[0]"},
-		{"zero idle", "projector:\n  summaries:\n    idle_minutes: 0\n", "", "idle_minutes"},
+		{"zero idle", "projector:\n  summaries:\n    enabled: true\n    model: m\n    idle_minutes: 0\n", "", "idle_minutes"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -141,5 +141,17 @@ func TestListFromEnv(t *testing.T) {
 		return ""
 	}); err == nil {
 		t.Error("a malformed list was accepted")
+	}
+}
+
+// idle_minutes is read only when summaries run, so an unused 0 is no error.
+func TestIdleMinutesUnusedWhenSummariesOff(t *testing.T) {
+	for _, body := range []string{
+		"projector:\n  summaries:\n    enabled: false\n    idle_minutes: 0\n",
+		"projector:\n  enabled: false\n  summaries:\n    enabled: true\n    model: m\n    idle_minutes: 0\n",
+	} {
+		if _, err := Load(write(t, body), true, "/h", func(string) string { return "" }); err != nil {
+			t.Errorf("%q: %v", body, err)
+		}
 	}
 }

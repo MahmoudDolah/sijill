@@ -157,7 +157,7 @@ The normative requirements are behavioral (§4.1). The reference DDL is `schemas
 - **S3.** Append MUST be atomic: event row, FTS row, blob (if any) and deterministic projections (§9.2) commit in one transaction.
 - **S4.** The store MUST record its schema version and run forward-only migrations. `schemas/sqlite.sql` is always the full current reference schema; a store created by an earlier version reaches it through migrations, never by re-running the file.
 - **S5.** The store MUST verify at startup that FTS5 and JSON functions are available and refuse to start otherwise. The reference store also requires SQLite 3.43 or later, for FTS5's `secure-delete` option (§11.2).
-- **S6.** SQLite stores SHOULD run with `journal_mode=WAL`, `foreign_keys=ON`, `secure_delete=ON` (so redacted content is overwritten on disk, §11.2) and a busy timeout of at least 5 s.
+- **S6.** SQLite stores SHOULD run with `journal_mode=WAL`, `foreign_keys=ON`, `secure_delete=ON` (so redacted content is overwritten on disk, §11.2) and a busy timeout of at least 5 s. `synchronous=NORMAL` is allowed in WAL mode (the reference uses it): a power cut can lose the last commits but cannot corrupt the store.
 
 ### 4.2 Tables (reference)
 
@@ -390,6 +390,7 @@ Normalization (reference): a message hashes as its `role`, its text (a string `c
 - **Turn isolation.** A turn is one chat request, from its arrival until the proxy has answered it or given up (upstream error, fail open, client gone). Memory tools run during a turn MUST NOT see any event recorded from that turn: the request's messages (including its system prompt and any replayed history), the turn's internal memory calls and results (§8.1.6), and its response. Nor may anything derived from them (store stats in `memory_describe`, `v_sessions` counts and titles, L0 facts, entities). Everything in the request is already in the model's context, so hiding it loses nothing; returning it makes the model quote the question back as if it were a memory, and makes the question the newest event in date-range queries. Events of earlier turns, including earlier turns of the same session, stay visible. The proxy meets this by holding the turn's events and queueing them only when the turn ends, in order (request, internal calls and results, response), whatever way it ends, so the request is always recorded. Recorded `ts` values are unchanged: request messages still carry the time the request was received.
 - A client's own tool results arrive in the next request and are recorded as `tool_result` events linked by `tool_call_id`.
 - Recording MUST NOT delay forwarding of the upstream response to the client by more than the time to enqueue the write. Writes happen asynchronously through a bounded queue; if the queue is full the proxy drops the write, logs an error, and increments a counter. It never blocks the client.
+- **One turn, one write.** A turn's events and its session chain update (§8.1.2) are written in one transaction, so either all of them are stored or none. If the write fails, the proxy also takes the turn's messages back out of its in-memory chain, so the client's next request matches less and records them then. The health counters (§8.1.8) count turns: `dropped_writes` and `failed_writes` are turns not recorded at that point.
 
 #### 8.1.4 Tool injection
 

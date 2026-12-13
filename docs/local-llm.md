@@ -197,7 +197,7 @@ telemetry:
 | `proxy.budget.max_calls` | Memory tool calls per turn. After that the model must answer. |
 | `proxy.budget.max_result_tokens` | Total tool-result tokens per turn. |
 | `proxy.budget.max_seconds` | Wall-clock time per turn spent in memory tools. |
-| `proxy.queue_size` | Pending writes held in memory. When the queue is full, writes are dropped and counted (`dropped_writes` in health) rather than slowing the client. |
+| `proxy.queue_size` | Turns waiting to be written, held in memory. When the queue is full, a turn's recording is dropped and counted (`dropped_writes` in health) rather than slowing the client. |
 | `proxy.allowed_hosts` | Host names clients may use to reach the proxy, besides IP addresses, `localhost` and `*.localhost`. Needed only when a client connects by name, such as `host.docker.internal` from a container. Other names are refused, which stops web pages from reaching Sijill through DNS rebinding. |
 | `admin.listen` | The admin API (`/sijill/v1/health`, ingest). Loopback by default. |
 | `admin.allowed_hosts` | As `proxy.allowed_hosts`, for the admin port. |
@@ -363,6 +363,7 @@ An 8B model is a better starting point than a 4B one.
 | `421 unrecognized Host header` | The client reached Sijill by a name other than an IP address or `localhost`. Add the name to `proxy.allowed_hosts` or `admin.allowed_hosts`. |
 | `415 Content-Type must be application/json` on the admin port | Add `-H 'Content-Type: application/json'`. |
 | `dropped_writes` above 0 in health | The write queue filled up. Raise `proxy.queue_size`, or check the disk. |
+| `failed_writes` above 0 in health | A turn could not be written (the `serve` log says why). It is recorded with the conversation's next request. |
 
 `serve` logs warnings and errors (upstream failures, dropped writes, ignored headers) to stderr. It never logs request or response content.
 

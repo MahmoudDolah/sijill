@@ -28,7 +28,7 @@ func TestOpenAppliesPragmasAndMigrations(t *testing.T) {
 	s, path := openTemp(t, Options{})
 
 	for pragma, want := range map[string]string{
-		"journal_mode": "wal", "foreign_keys": "1", "secure_delete": "1", "busy_timeout": "5000", "user_version": fmt.Sprint(len(migrations())),
+		"journal_mode": "wal", "synchronous": "1", "foreign_keys": "1", "secure_delete": "1", "busy_timeout": "5000", "user_version": fmt.Sprint(len(migrations())),
 	} {
 		var got string
 		if err := s.writer.QueryRowContext(ctx, "PRAGMA "+pragma).Scan(&got); err != nil {

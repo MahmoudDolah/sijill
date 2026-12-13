@@ -33,7 +33,7 @@ type turn struct {
 	diverged bool
 	isNew    bool
 
-	held []job // the turn's recording, queued by commit when the turn ends (§8.1.3)
+	held []job // the turn's recording, queued by commit as one job when the turn ends (§8.1.3)
 }
 
 // hold keeps a recording job until the turn ends. Memory tools run during
@@ -41,15 +41,20 @@ type turn struct {
 // nothing from the turn reaches the log before commit.
 func (t *turn) hold(j job) { t.held = append(t.held, j) }
 
-// commit queues the turn's held recording in order: request, internal
-// memory calls, response. It runs once, however the turn ends (answered,
-// failed open, upstream error or client gone), so the request is always
-// recorded.
+// commit queues the turn's held recording as one job, so it is written in
+// one transaction, in order: request, internal memory calls, response. It
+// runs once, however the turn ends (answered, failed open, upstream error
+// or client gone), so the request is always recorded.
 func (t *turn) commit() {
+	var all job
 	for _, j := range t.held {
-		t.s.rec.enqueue(j)
+		all.events = append(all.events, j.events...)
+		all.chains = append(all.chains, j.chains...)
 	}
 	t.held = nil
+	if len(all.events) > 0 || len(all.chains) > 0 {
+		t.s.rec.enqueue(all)
+	}
 }
 
 // identify finds or creates the session (§8.1.2).
@@ -95,7 +100,7 @@ func (t *turn) recordRequest() {
 	}
 	newHashes := t.hashes[t.matched:]
 	t.s.chains.set(t.session, t.matched, newHashes)
-	t.hold(job{events: evs, chain: &chainWrite{session: t.session, from: t.matched, hashes: newHashes}})
+	t.hold(job{events: evs, chains: []chainWrite{{session: t.session, from: t.matched, hashes: newHashes}}})
 }
 
 // prepare decides on tool injection (§8.1.4) and returns the messages to
@@ -352,7 +357,7 @@ func (t *turn) recordResponse(am message, model string) {
 	tail, n := t.s.chains.tail(t.session)
 	h := chainHashes(tail, []message{am})
 	t.s.chains.set(t.session, n, h)
-	t.hold(job{events: messageEvents(am, o), chain: &chainWrite{session: t.session, from: n, hashes: h}})
+	t.hold(job{events: messageEvents(am, o), chains: []chainWrite{{session: t.session, from: n, hashes: h}}})
 }
 
 // errorCode returns a tool result's error code, or "".

@@ -33,10 +33,9 @@ type Store interface {
 	Append(ctx context.Context, events []store.Event) ([]store.AppendResult, error)
 	GetEvent(ctx context.Context, eventID string) (store.Event, error)
 	GetSession(ctx context.Context, sessionID string) (store.SessionRef, error)
-	FindToolCall(ctx context.Context, sessionID, toolCallID string) (string, error)
 	Facts(ctx context.Context, n int) ([]store.Fact, error)
 	LoadChains(ctx context.Context) ([]store.Chain, error)
-	SaveChain(ctx context.Context, sessionID string, from int, hashes []string) error
+	Record(ctx context.Context, events []store.RecordEvent, chains []store.ChainUpdate) ([]store.AppendResult, error)
 }
 
 // Tools runs memory tools; *tools.Tools implements it.
@@ -114,7 +113,7 @@ func New(ctx context.Context, st Store, tl Tools, opts Options) (*Server, error)
 		opts.Logger.Error("loading session chains failed; sessions start fresh", "err", err)
 	}
 	s.chains.load(persisted)
-	s.rec = newRecorder(st, opts.QueueSize, opts.Logger)
+	s.rec = newRecorder(st, opts.QueueSize, opts.Logger, s.chains.forget)
 	return s, nil
 }
 

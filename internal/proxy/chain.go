@@ -139,3 +139,18 @@ func (c *chains) tail(session string) (string, int) {
 	}
 	return h[len(h)-1], len(h)
 }
+
+// forget undoes chain claims whose recording failed: each session's chain
+// is cut back to where the failed write started, so the next request
+// matches less and records those messages again. A later turn of the same
+// session that was written may then be recorded twice; that is the price
+// of never losing one.
+func (c *chains) forget(writes []chainWrite) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, w := range writes {
+		if h := c.bySession[w.session]; len(h) > w.from {
+			c.bySession[w.session] = h[:w.from] // the index may still name the session for cut hashes; find checks bySession
+		}
+	}
+}

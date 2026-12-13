@@ -2,7 +2,10 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/MahmoudDolah/sijill/internal/store"
@@ -12,7 +15,7 @@ import (
 // out) must not panic when it queues its recording; the write is dropped
 // and counted.
 func TestEnqueueAfterClose(t *testing.T) {
-	r := newRecorder(nil, 4, slog.New(slog.DiscardHandler))
+	r := newRecorder(nil, 4, slog.New(slog.DiscardHandler), nil)
 	if err := r.close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -27,5 +30,59 @@ func TestEnqueueAfterClose(t *testing.T) {
 	}
 	if err := r.flush(context.Background()); err == nil {
 		t.Error("flush after close succeeded")
+	}
+}
+
+// failingStore fails Record while fail is set.
+type failingStore struct {
+	*store.Store
+	fail atomic.Bool
+}
+
+func (f *failingStore) Record(ctx context.Context, evs []store.RecordEvent, chains []store.ChainUpdate) ([]store.AppendResult, error) {
+	if f.fail.Load() {
+		return nil, errors.New("disk full")
+	}
+	return f.Store.Record(ctx, evs, chains)
+}
+
+// A turn whose write fails is stored neither in part nor in the chain, and
+// the next request of the conversation records it (review M5): before, the
+// chain was saved anyway and those messages were never recorded.
+func TestFailedWriteIsRecordedLater(t *testing.T) {
+	e := newEnv(t, defaultOpts())
+	fs := &failingStore{Store: e.st}
+	e.front.Close()
+	_ = e.srv.Close(context.Background())
+	opts := defaultOpts()
+	opts.Upstream, opts.Logger = e.up.srv.URL+"/v1", slog.New(slog.DiscardHandler)
+	srv, err := New(context.Background(), fs, e.tl, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv, e.front = srv, httptest.NewServer(srv.Handler())
+
+	e.up.push(answer(t, "prc_v2."), answer(t, "prc_usd."), answer(t, "Yes."))
+	e.chat(req(sys, user1))
+	fs.fail.Store(true)
+	e.chat(req(sys, user1, ansA, user2))
+	if _, _, failed := srv.Stats(); failed != 1 {
+		t.Errorf("failed writes = %d, want 1 (one per turn)", failed)
+	}
+	if got := kinds(e.events()); got != "harness/session_start system/message user/message assistant/message" {
+		t.Fatalf("after the failed turn: %s, want only turn 1", got)
+	}
+	fs.fail.Store(false)
+	e.chat(req(sys, user1, ansA, user2, ansB, `{"role":"user","content":"Sure?"}`))
+	evs := e.events()
+	want := "harness/session_start system/message user/message assistant/message " +
+		"user/message assistant/message user/message assistant/message"
+	if got := kinds(evs); got != want {
+		t.Fatalf("events: %s\nwant:   %s", got, want)
+	}
+	for _, r := range evs {
+		if r.session != evs[0].session {
+			t.Errorf("event in session %s, want %s", r.session, evs[0].session)
+		}
 	}
 }

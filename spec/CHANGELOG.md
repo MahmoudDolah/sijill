@@ -2,6 +2,8 @@
 
 ## 0.1.0-draft — 2026-12-06
 
+- §8.1.3, §8.1.8: a turn is recorded as one transaction holding its events and its chain update, and a failed write takes the turn's messages back out of the in-memory chain, so the next request records them. Before, each event was its own transaction and the chain was saved even when an event failed, so the failed messages were never recorded, and a crash between events and chain recorded them twice. `dropped_writes` and `failed_writes` now count turns. §4.1 S6 allows `synchronous=NORMAL` in WAL mode, which the reference now uses (about 2.7× faster recording with batching, measured in the M0–M8 review).
+
 - §7.1, §8.3, §11.2: `sijill redact` and `POST /sijill/v1/redact` ship. Both support a dry run that lists the target events and sessions; the CLI always does one and asks before writing unless `--yes`, and `--vacuum` compacts the store. Selectors combine with AND; `--after` joins the CLI. The redaction reason is scrubbed (§11.1), since it is free text. The admin endpoint rejects unknown body fields.
 
 - §8.1.8, §12: both listeners refuse browsers: a `Host` that is not an IP address, `localhost`, `*.localhost` or an `allowed_hosts` entry, and cross-origin unsafe requests (`Sec-Fetch-Site`, `Origin`). The admin API also requires `Content-Type: application/json` on requests with a body, and a bearer token when `admin.token` is set. New config keys `proxy.allowed_hosts`, `admin.allowed_hosts`, `admin.token`; `proxy.queue_size` is now listed. Found in the M0–M8 review: a web page could POST a `note` to the admin port as `text/plain`, and it became an L0 fact in every system prompt.

@@ -2,6 +2,8 @@
 
 ## 0.1.0-draft — 2026-12-06
 
+- §8.1.3: overlapping requests of one conversation. Session lookup and the chain claim are one atomic step, a response is chained after its own request's messages, and a session's turns are written in claim order. Before, two overlapping requests could both record the same new messages, the later response was chained after the earlier one so the next turn diverged and replayed history, and a retry's response could be logged before the question it answered.
+
 - §8.1.3, §8.1.8: a turn is recorded as one transaction holding its events and its chain update, and a failed write takes the turn's messages back out of the in-memory chain, so the next request records them. Before, each event was its own transaction and the chain was saved even when an event failed, so the failed messages were never recorded, and a crash between events and chain recorded them twice. `dropped_writes` and `failed_writes` now count turns. §4.1 S6 allows `synchronous=NORMAL` in WAL mode, which the reference now uses (about 2.7× faster recording with batching, measured in the M0–M8 review).
 
 - §7.1, §8.3, §11.2: `sijill redact` and `POST /sijill/v1/redact` ship. Both support a dry run that lists the target events and sessions; the CLI always does one and asks before writing unless `--yes`, and `--vacuum` compacts the store. Selectors combine with AND; `--after` joins the CLI. The redaction reason is scrubbed (§11.1), since it is free text. The admin endpoint rejects unknown body fields.

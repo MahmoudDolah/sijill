@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -77,6 +80,55 @@ func TestFailedWriteIsRecordedLater(t *testing.T) {
 	evs := e.events()
 	want := "harness/session_start system/message user/message assistant/message " +
 		"user/message assistant/message user/message assistant/message"
+	if got := kinds(evs); got != want {
+		t.Fatalf("events: %s\nwant:   %s", got, want)
+	}
+	for _, r := range evs {
+		if r.session != evs[0].session {
+			t.Errorf("event in session %s, want %s", r.session, evs[0].session)
+		}
+	}
+}
+
+// Two overlapping requests of one conversation (a client retry while the
+// first is still running) record its new messages once, and each response
+// is chained after the request it answers, so the next turn continues the
+// session without a divergence (review M3). Before, the later response was
+// chained after the earlier one, and the next turn replayed history.
+func TestOverlappingRequests(t *testing.T) {
+	e := newEnv(t, defaultOpts())
+	e.up.push(answer(t, "prc_v2."))
+	e.chat(req(sys, user1))
+
+	var arrived sync.WaitGroup
+	arrived.Add(2)
+	slow := func() (int, string) {
+		arrived.Done()
+		arrived.Wait() // both requests are in flight before either is answered
+		return answer(t, "prc_usd.")()
+	}
+	e.up.push(slow, slow)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() { // not e.chat, which keeps the response headers in e
+			defer wg.Done()
+			resp, err := http.Post(e.front.URL+"/v1/chat/completions", "application/json",
+				strings.NewReader(req(sys, user1, ansA, user2)))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = resp.Body.Close()
+		}()
+	}
+	wg.Wait()
+
+	e.up.push(answer(t, "Yes."))
+	e.chat(req(sys, user1, ansA, user2, ansB, `{"role":"user","content":"Sure?"}`))
+	evs := e.events()
+	want := "harness/session_start system/message user/message assistant/message " +
+		"user/message assistant/message assistant/message user/message assistant/message"
 	if got := kinds(evs); got != want {
 		t.Fatalf("events: %s\nwant:   %s", got, want)
 	}

@@ -34,6 +34,7 @@ type turn struct {
 	isNew    bool
 
 	held []job // the turn's recording, queued by commit as one job when the turn ends (§8.1.3)
+	slot *slot // the turn's place in its session's recording order (chains.claim)
 }
 
 // hold keeps a recording job until the turn ends. Memory tools run during
@@ -44,7 +45,9 @@ func (t *turn) hold(j job) { t.held = append(t.held, j) }
 // commit queues the turn's held recording as one job, so it is written in
 // one transaction, in order: request, internal memory calls, response. It
 // runs once, however the turn ends (answered, failed open, upstream error
-// or client gone), so the request is always recorded.
+// or client gone), so the request is always recorded. A turn that
+// overlapped an earlier, still running turn of its session is queued after
+// that one (chains.commit).
 func (t *turn) commit() {
 	var all job
 	for _, j := range t.held {
@@ -52,9 +55,11 @@ func (t *turn) commit() {
 		all.chains = append(all.chains, j.chains...)
 	}
 	t.held = nil
-	if len(all.events) > 0 || len(all.chains) > 0 {
-		t.s.rec.enqueue(all)
-	}
+	t.s.chains.commit(t.session, t.slot, all, func(j job) {
+		if len(j.events) > 0 || len(j.chains) > 0 {
+			t.s.rec.enqueue(j)
+		}
+	})
 }
 
 // identify finds or creates the session (§8.1.2).
@@ -65,18 +70,15 @@ func (t *turn) identify() {
 		t.s.log.Warn("ignoring invalid session header", "header", SessionHeader)
 		header = ""
 	}
-	m := t.s.chains.find(t.hashes, header, minMatch(t.msgs))
+	fresh := "proxy:" + ulid.Make().String() // ulid.Make is safe for concurrent use and monotonic per process
+	m, sl := t.s.chains.claim(t.hashes, header, minMatch(t.msgs), fresh)
+	t.slot = sl
+	t.session = m.session
 	switch {
-	case header != "":
-		t.session = header
-		if !m.known { // a session the proxy has not seen may still exist in the store (imported, say)
-			_, err := t.s.st.GetSession(t.r.Context(), header)
-			t.isNew = errors.Is(err, store.ErrNotFound)
-		}
-	case m.session != "":
-		t.session = m.session
-	default:
-		t.session = "proxy:" + ulid.Make().String() // ulid.Make is safe for concurrent use and monotonic per process
+	case header != "" && !m.known: // a session the proxy has not seen may still exist in the store (imported, say)
+		_, err := t.s.st.GetSession(t.r.Context(), header)
+		t.isNew = errors.Is(err, store.ErrNotFound)
+	case header == "" && m.session == fresh:
 		t.isNew = true
 	}
 	t.matched, t.stored = m.matched, m.stored
@@ -85,6 +87,7 @@ func (t *turn) identify() {
 
 // recordRequest holds the request's new messages (§8.1.3): everything
 // after the matched prefix, behind a compaction marker on divergence.
+// identify has already claimed them in the in-memory chain.
 func (t *turn) recordRequest() {
 	var evs []pendingEvent
 	if t.isNew {
@@ -98,9 +101,7 @@ func (t *turn) recordRequest() {
 	for _, m := range t.msgs[t.matched:] {
 		evs = append(evs, messageEvents(m, o)...)
 	}
-	newHashes := t.hashes[t.matched:]
-	t.s.chains.set(t.session, t.matched, newHashes)
-	t.hold(job{events: evs, chains: []chainWrite{{session: t.session, from: t.matched, hashes: newHashes}}})
+	t.hold(job{events: evs, chains: []chainWrite{{session: t.session, from: t.matched, hashes: t.hashes[t.matched:]}}})
 }
 
 // prepare decides on tool injection (§8.1.4) and returns the messages to
@@ -352,12 +353,17 @@ func (t *turn) runMemoryCalls(am message, calls []toolCall, model string, budget
 
 // recordResponse holds the final assistant message and adds it to the
 // session chain, so the client's next request, which repeats it, matches.
+// The response is chained after this request's own messages, not after
+// whatever the chain ends with now: an overlapping request may have added
+// its own response meanwhile (§8.1.3).
 func (t *turn) recordResponse(am message, model string) {
 	o := eventOpts{session: t.session, ts: t.s.opts.Now(), model: model}
-	tail, n := t.s.chains.tail(t.session)
-	h := chainHashes(tail, []message{am})
-	t.s.chains.set(t.session, n, h)
-	t.hold(job{events: messageEvents(am, o), chains: []chainWrite{{session: t.session, from: n, hashes: h}}})
+	prev := ""
+	if n := len(t.hashes); n > 0 {
+		prev = t.hashes[n-1]
+	}
+	from, hashes := t.s.chains.extend(t.session, t.hashes, chainHashes(prev, []message{am}))
+	t.hold(job{events: messageEvents(am, o), chains: []chainWrite{{session: t.session, from: from, hashes: hashes}}})
 }
 
 // errorCode returns a tool result's error code, or "".

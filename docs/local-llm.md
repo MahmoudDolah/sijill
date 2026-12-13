@@ -168,8 +168,11 @@ proxy:
   l0_max_tokens: 800
   budget: {max_calls: 8, max_result_tokens: 12000, max_seconds: 10}
   queue_size: 1024
+  allowed_hosts: []
 admin:
   listen: 127.0.0.1:8788
+  allowed_hosts: []
+  token: ""
 projector:
   enabled: true
   summaries:
@@ -195,7 +198,10 @@ telemetry:
 | `proxy.budget.max_result_tokens` | Total tool-result tokens per turn. |
 | `proxy.budget.max_seconds` | Wall-clock time per turn spent in memory tools. |
 | `proxy.queue_size` | Pending writes held in memory. When the queue is full, writes are dropped and counted (`dropped_writes` in health) rather than slowing the client. |
+| `proxy.allowed_hosts` | Host names clients may use to reach the proxy, besides IP addresses, `localhost` and `*.localhost`. Needed only when a client connects by name, such as `host.docker.internal` from a container. Other names are refused, which stops web pages from reaching Sijill through DNS rebinding. |
 | `admin.listen` | The admin API (`/sijill/v1/health`, ingest). Loopback by default. |
+| `admin.allowed_hosts` | As `proxy.allowed_hosts`, for the admin port. |
+| `admin.token` | When set, every admin request needs `Authorization: Bearer <token>`. Set it with `SIJILL_ADMIN_TOKEN` rather than in the file. Recommended when other users share the machine, since anything that can write to the admin port can add notes to every system prompt. |
 | `projector.enabled` | Run the projector, which derives session titles, entities and L0 facts from the log. Summaries need it on too. |
 | `projector.summaries.*` | Model-written session summaries: see below. |
 | `scrub.extra_patterns` | Extra regular expressions (Go syntax) for secrets to remove before anything is written, on top of the built-in ones: see [privacy](#privacy-and-your-data). |
@@ -250,6 +256,8 @@ curl -s http://127.0.0.1:8788/sijill/v1/events \
   -d '{"events": [{"session_id": "notes", "ts": "2026-12-12T09:00:00Z", "actor": "user",
        "kind": "note", "content": "I use tabs, not spaces.", "source": {"adapter": "cli"}}]}'
 ```
+
+With `admin.token` set, add `-H "Authorization: Bearer $SIJILL_ADMIN_TOKEN"`. The `Content-Type` header is required.
 
 `ts` is when the note was made, in UTC. The projector picks the note up within a few seconds; `bin/sijill describe` then lists it under facts.
 
@@ -339,6 +347,9 @@ An 8B model is a better starting point than a 4B one.
 | Context-length error from the model server | Lower `proxy.budget.max_result_tokens`, or raise the server's context size. See [budgets](#budgets-and-context-size). |
 | Every turn starts a new session | The client changes its system prompt between turns. Send `X-Sijill-Session`. |
 | Health shows `store: false` | The store couldn't be opened. The `serve` log says why; `bin/sijill doctor` checks the file. |
+| `403 cross-origin browser requests are not accepted` | A web page (or a browser extension) sent the request. Sijill only serves programs: call it from a backend, not from browser JavaScript. |
+| `421 unrecognized Host header` | The client reached Sijill by a name other than an IP address or `localhost`. Add the name to `proxy.allowed_hosts` or `admin.allowed_hosts`. |
+| `415 Content-Type must be application/json` on the admin port | Add `-H 'Content-Type: application/json'`. |
 | `dropped_writes` above 0 in health | The write queue filled up. Raise `proxy.queue_size`, or check the disk. |
 
 `serve` logs warnings and errors (upstream failures, dropped writes, ignored headers) to stderr. It never logs request or response content.

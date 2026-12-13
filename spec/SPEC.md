@@ -156,7 +156,7 @@ The normative requirements are behavioral (§4.1). The reference DDL is `schemas
 - **S2.** Full-text search MUST cover `content` and `name`. The reference uses an FTS5 external-content table with `porter unicode61` tokenization.
 - **S3.** Append MUST be atomic: event row, FTS row, blob (if any) and deterministic projections (§9.2) commit in one transaction.
 - **S4.** The store MUST record its schema version and run forward-only migrations. `schemas/sqlite.sql` is always the full current reference schema; a store created by an earlier version reaches it through migrations, never by re-running the file.
-- **S5.** The store MUST verify at startup that FTS5 and JSON functions are available and refuse to start otherwise.
+- **S5.** The store MUST verify at startup that FTS5 and JSON functions are available and refuse to start otherwise. The reference store also requires SQLite 3.43 or later, for FTS5's `secure-delete` option (§11.2).
 - **S6.** SQLite stores SHOULD run with `journal_mode=WAL`, `foreign_keys=ON`, `secure_delete=ON` (so redacted content is overwritten on disk, §11.2) and a busy timeout of at least 5 s.
 
 ### 4.2 Tables (reference)
@@ -186,12 +186,14 @@ The `memory_query` tool (§6.5) and `sijill query` CLI run SQL against **documen
 |---|---|
 | `v_events` | `event_id, session_id, seq, ts, actor, kind, name, content, content_truncated, parent_id, tool_call_id, is_error, model` — excludes `internal` events; `content` is NULL when redacted |
 | `v_sessions` | `session_id, started_at, last_event_at, event_count, client, model, project, title, summary, summary_stale, title_stale` — `title` is the summary's title when there is one, else the rule-based title |
-| `v_tool_calls` | `call_event_id, result_event_id, session_id, ts, name, arguments, is_error, result_excerpt` |
+| `v_tool_calls` | `call_event_id, result_event_id, session_id, ts, name, arguments, is_error, result_excerpt` — public tool calls with their results: a call's result is the `tool_result` whose `parent_id` is the call, else any `tool_result` in the same session with the same `tool_call_id` and no `parent_id`; a call with no result has one row with NULL result columns |
 | `v_feedback` | `event_id, session_id, ts, signal, score, target_event_id, content` |
 | `v_facts` | `key, value, as_of_event_id, stale, source_event_ids` |
 | `v_entities` | `entity_type, value, event_id, session_id, ts` |
 
 Column types and semantics are defined in `schemas/sqlite.sql` and returned by `memory_describe`. Adding a column is a minor version change; removing or renaming one is a major change.
+
+Views are queried under a short time limit (§5.1 Q4), so a view MUST NOT need work that grows faster than its result: each joined row is found by an index lookup, not a scan of the log.
 
 ### 5.1 Query safety
 
@@ -424,6 +426,10 @@ The rules in detail:
 #### 8.1.8 Security and operations
 
 - Binds to `127.0.0.1` by default. The admin API (`/sijill/v1/*`) runs on a separate listener, also loopback-only by default.
+- **Browsers are not clients.** A loopback address does not keep web pages out: a page can send a CORS-simple POST (`text/plain`, no preflight) to `127.0.0.1`, and DNS rebinding can point the page's own name at `127.0.0.1` so that its reads succeed too. Through the admin API such a page could plant a `note`, which becomes an L0 fact in every later system prompt. Both listeners therefore MUST reject:
+  - a request whose `Host` header names neither an IP address, `localhost` or a `*.localhost` name, nor a host the operator allowed (`allowed_hosts`, §12); DNS rebinding needs a name, so this defeats it;
+  - a cross-origin browser request with an unsafe method, detected by `Sec-Fetch-Site` (`cross-site` or `same-site`) or, without it, by an `Origin` whose host differs from `Host`. Programs send neither header and are unaffected.
+- The admin API MUST also reject a request with a body unless its `Content-Type` is `application/json`, which a page can send only after a CORS preflight that Sijill never approves. When `admin.token` is set, every admin request MUST carry `Authorization: Bearer <token>`. The token is never logged.
 - The `Authorization` header is passed upstream unchanged and MUST NOT be logged or recorded.
 - Secret scrubbing (§11.1) runs before any write.
 - **Fail open (I4).** If the store is unavailable, or a memory tool fails with `unavailable` or `internal`, the proxy forwards the request without memory tools and L0, and the user's request still completes.
@@ -566,9 +572,9 @@ No one, in normal operation: the projector runs in the background inside `sijill
 
 - Redaction targets events by id, by session, or by time range, via CLI or admin API only.
 - It appends a `redaction` event (actor `harness`) to the reserved session `sijill:admin`, so redaction never changes the shape of the sessions it targets. Events of kind `redaction` and events already redacted are never targets.
-- In the same transaction, for each target event it sets `redacted=1` and clears `content`, `payload`, `attrs` and `blob_sha256` (the only UPDATE the storage layer allows), deletes its FTS entry and its blob (if no other event references the blob), deletes cached model outputs that used it (`llm_cache_sources`), and invalidates derived rows via `provenance` (§9.5): rows that can be recomputed are marked stale with their derived values cleared until the projector recomputes them, and entity rows pointing at the event are deleted.
+- In the same transaction, for each target event it sets `redacted=1` and clears `content`, `payload`, `attrs` and `blob_sha256` (the only UPDATE the storage layer allows), deletes its FTS entry so that its tokens leave the index's stored data (not only its search results; the reference uses FTS5's `secure-delete` option), deletes its blob (if no other event references the blob), recomputes values copied from it into the `sessions` projection (`project`, from the remaining `session_start` events), deletes cached model outputs that used it (`llm_cache_sources`), and invalidates derived rows via `provenance` (§9.5): rows that can be recomputed are marked stale with their derived values cleared until the projector recomputes them, and entity rows pointing at the event are deleted.
 - The `redaction` event itself records only targets and reason, never the redacted content.
-- With `secure_delete=ON`, SQLite overwrites the freed content on disk. Operators SHOULD run `VACUUM` after large redactions.
+- With `secure_delete=ON`, SQLite overwrites the freed content on disk. After the transaction the store checkpoints its write-ahead log (reference: `PRAGMA wal_checkpoint(TRUNCATE)`), so old pages do not linger in the WAL file. Operators SHOULD run `VACUUM` after large redactions.
 - Event ids, sessions, `seq`, `ts`, `actor` and `kind` remain, so the log's shape is preserved and the model can see that something was removed.
 
 ### 11.3 Backups and crypto-shredding *(informative)*
@@ -593,8 +599,12 @@ proxy:
   inject_l0: true
   l0_max_tokens: 800
   budget: {max_calls: 8, max_result_tokens: 12000, max_seconds: 10}
+  queue_size: 1024        # recording queue (§8.1.3)
+  allowed_hosts: []       # Host names accepted besides IP addresses and localhost (§8.1.8)
 admin:
   listen: 127.0.0.1:8788
+  allowed_hosts: []
+  token: ""               # when set, required as a bearer token (§8.1.8); prefer SIJILL_ADMIN_TOKEN
 projector:
   enabled: true
   summaries:
@@ -626,12 +636,12 @@ A backend conforms to Sijill 0.1 if it passes the conformance suite, which cover
 | Search | Phrase, OR, NOT and prefix queries; operator and parenthesis repair, with its hint; filters; paging; snippets; empty-result hint; internal events excluded by default. |
 | Read | By ids, window and range; limits; redacted events shown as gaps. |
 | Query safety | Writes, ATTACH, PRAGMA and multiple statements rejected with `forbidden`; reads of base tables rejected with `forbidden`, including through a subquery or a CTE named like a view; recursive CTEs over the views allowed; timeout enforced; row and cell caps applied. |
-| Views | Every view and column in §5 exists with the documented meaning. |
+| Views | Every view and column in §5 exists with the documented meaning; `v_tool_calls` links calls to results as §5 defines. |
 | Errors | Each error code produced in its documented situation. |
-| Redaction | Content gone from events, FTS and blobs; dependent derived rows invalidated. |
+| Redaction | Content gone from events, blobs and FTS, including the index's stored tokens; `sessions.project` recomputed; dependent derived rows invalidated. |
 | Staleness | Derived values report `stale` correctly before and after projection: `project.current` is stale between a new `session_start` with a project and the next projector run, and current after it; a redacted note's fact and a redacted first message's title are stale placeholders without content until the projector runs, then the fact is gone and the title comes from the next message. |
 
-The proxy has its own suite: session prefix matching, no double-recording, divergence handling, tool injection rules, internal loop, budgets, streaming reassembly, L0 injection placement, fail-open, and no `Authorization` header in the log.
+The proxy has its own suite: session prefix matching, no double-recording, divergence handling, tool injection rules, internal loop, budgets, streaming reassembly, L0 injection placement, fail-open, no `Authorization` header in the log, and browser requests refused on both listeners (§8.1.8).
 
 ---
 

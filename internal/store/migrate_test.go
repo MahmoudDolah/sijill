@@ -32,8 +32,9 @@ func schemaOf(t *testing.T, db *sql.DB) map[string]string {
 		out[typ+" "+name] = space.ReplaceAllString(strings.TrimSpace(ddl), " ")
 	}
 	seeds := map[string]string{
-		"projection_state": `SELECT projection, version, active_generation, watermark, status FROM projection_state ORDER BY projection`,
-		"meta":             `SELECT key, value FROM meta WHERE key = 'schema_version'`,
+		"projection_state":  `SELECT projection, version, active_generation, watermark, status FROM projection_state ORDER BY projection`,
+		"meta":              `SELECT key, value FROM meta WHERE key = 'schema_version'`,
+		"events_fts_config": `SELECT k, v FROM events_fts_config ORDER BY k`, // FTS5 options, such as secure-delete
 	}
 	for name, q := range seeds {
 		out["rows "+name] = rowsOf(t, db, q)

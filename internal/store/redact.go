@@ -38,8 +38,11 @@ type RedactResult struct {
 // Redact clears the content of the target events in one transaction: it
 // appends a redaction event to the admin session, sets redacted=1 and clears
 // content, payload, attrs and blob_sha256 (the one UPDATE the triggers
-// allow), removes FTS entries (by trigger) and orphaned blobs, deletes cached
-// model outputs that used the events, and invalidates derived rows.
+// allow), removes FTS entries (by trigger; FTS5 secure-delete drops the
+// tokens at once) and orphaned blobs, deletes cached model outputs that used
+// the events, recomputes sessions.project where a session_start was
+// redacted, and invalidates derived rows. After the commit it checkpoints
+// the WAL, so the old pages leave the WAL file too.
 // Redaction events and already-redacted events are never targets. Unknown
 // event ids or an unknown session return ErrNotFound and change nothing.
 func (s *Store) Redact(ctx context.Context, req RedactRequest) (RedactResult, error) {
@@ -93,23 +96,65 @@ func (s *Store) Redact(ctx context.Context, req RedactRequest) (RedactResult, er
 	}
 	res.RedactionEventID = ar.EventID
 
+	projects := map[string]bool{} // sessions whose project came from a redacted session_start
 	for _, tg := range targets {
 		if err := clearEvent(ctx, tx, tg); err != nil {
 			return RedactResult{}, err
 		}
+		if tg.kind == "session_start" {
+			projects[tg.sessionID] = true
+		}
 		res.EventIDs = append(res.EventIDs, tg.eventID)
+	}
+	for session := range projects {
+		if err := recomputeProject(ctx, tx, session); err != nil {
+			return RedactResult{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return RedactResult{}, fmt.Errorf("redact: commit: %w", err)
 	}
 	s.log.InfoContext(ctx, "redacted events", "count", len(res.EventIDs), "redaction_event_id", res.RedactionEventID)
+	s.checkpoint(ctx)
 	return res, nil
 }
 
+// recomputeProject sets a session's project as the sessions_ai trigger
+// would from its remaining events: the first unredacted session_start that
+// names one, or NULL. sessions.project is copied from a payload that
+// redaction clears, so it must not outlive it (§11.2).
+func recomputeProject(ctx context.Context, tx *sql.Tx, session string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE sessions SET project = (
+			SELECT json_extract(payload, '$.project') FROM events
+			WHERE session_id = ?1 AND kind = 'session_start' AND redacted = 0
+			  AND json_extract(payload, '$.project') IS NOT NULL
+			ORDER BY id LIMIT 1)
+		WHERE session_id = ?1`, session)
+	if err != nil {
+		return fmt.Errorf("redact: recompute project of %s: %w", session, err)
+	}
+	return nil
+}
+
+// checkpoint copies the WAL into the database and truncates it, so pages
+// holding redacted content do not linger in the WAL file. It is best effort:
+// a reader holding an old snapshot keeps the WAL from being truncated, and
+// the next checkpoint finishes the job.
+func (s *Store) checkpoint(ctx context.Context) {
+	var busy, logFrames, done int
+	err := s.writer.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &done)
+	switch {
+	case err != nil:
+		s.log.WarnContext(ctx, "checkpoint after redaction failed", "err", err)
+	case busy != 0:
+		s.log.WarnContext(ctx, "checkpoint after redaction was blocked by a reader; the WAL is truncated at a later checkpoint")
+	}
+}
+
 type target struct {
-	id      int64
-	eventID string
-	blobSHA sql.NullString
+	id                       int64
+	eventID, sessionID, kind string
+	blobSHA                  sql.NullString
 }
 
 func checkTargetsExist(ctx context.Context, tx *sql.Tx, t RedactTarget) error {
@@ -157,7 +202,7 @@ func selectTargets(ctx context.Context, tx *sql.Tx, t RedactTarget) ([]target, e
 		args = append(args, t.After)
 	}
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, event_id, blob_sha256 FROM events WHERE `+strings.Join(where, " AND ")+` ORDER BY id`, args...)
+		`SELECT id, event_id, session_id, kind, blob_sha256 FROM events WHERE `+strings.Join(where, " AND ")+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("redact: select targets: %w", err)
 	}
@@ -165,7 +210,7 @@ func selectTargets(ctx context.Context, tx *sql.Tx, t RedactTarget) ([]target, e
 	var out []target
 	for rows.Next() {
 		var tg target
-		if err := rows.Scan(&tg.id, &tg.eventID, &tg.blobSHA); err != nil {
+		if err := rows.Scan(&tg.id, &tg.eventID, &tg.sessionID, &tg.kind, &tg.blobSHA); err != nil {
 			return nil, err
 		}
 		out = append(out, tg)

@@ -107,6 +107,63 @@ func testRedaction(t *testing.T, newBackend func(t *testing.T) Backend) {
 		}
 	})
 
+	t.Run("tokens leave the index", func(t *testing.T) {
+		// A delete marker hides a row from MATCH but can leave its tokens in
+		// the index's stored segments; redaction must remove them (§11.2).
+		b := newBackend(t)
+		res := mustAppend(t, b.Store,
+			msg("s1", "2026-12-01T10:00:00Z", "my codename is quokkalantern"),
+			msg("s1", "2026-12-01T10:00:01Z", "something else"))
+		stored := `SELECT count(*) FROM events_fts_data WHERE instr(block, 'quokkalant') > 0`
+		if count(t, b, stored) == 0 {
+			t.Fatal("the token is not in the index before redaction; the check below proves nothing")
+		}
+		if _, err := b.Store.Redact(ctx, store.RedactRequest{Target: store.RedactTarget{EventIDs: []string{res[0].EventID}}}); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(t, b, stored); n != 0 {
+			t.Errorf("%d index blocks still hold a redacted token", n)
+		}
+		exec(t, b, `INSERT INTO events_fts (events_fts) VALUES ('integrity-check')`)
+	})
+
+	t.Run("session project", func(t *testing.T) {
+		// sessions.project is copied from a session_start payload, which
+		// redaction clears; v_sessions must not keep showing it.
+		b := newBackend(t)
+		start := func(ts, project string) store.Event {
+			return store.Event{SessionID: "s1", TS: ts, Actor: "harness", Kind: "session_start",
+				Payload: json.RawMessage(`{"project":"` + project + `"}`), Source: store.Source{Adapter: "conformance"}}
+		}
+		res := mustAppend(t, b.Store, start("2026-12-01T10:00:00Z", "secret-project"),
+			msg("s1", "2026-12-01T10:00:01Z", "hello"), start("2026-12-01T10:00:02Z", "later-project"))
+		project := func() string {
+			var p *string
+			if err := b.DB.QueryRowContext(ctx, `SELECT project FROM v_sessions WHERE session_id = 's1'`).Scan(&p); err != nil {
+				t.Fatal(err)
+			}
+			if p == nil {
+				return "<null>"
+			}
+			return *p
+		}
+		if got := project(); got != "secret-project" {
+			t.Fatalf("project before redaction = %s", got)
+		}
+		if _, err := b.Store.Redact(ctx, store.RedactRequest{Target: store.RedactTarget{EventIDs: []string{res[0].EventID}}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := project(); got != "later-project" {
+			t.Errorf("project after redacting the first session_start = %s, want later-project", got)
+		}
+		if _, err := b.Store.Redact(ctx, store.RedactRequest{Target: store.RedactTarget{EventIDs: []string{res[2].EventID}}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := project(); got != "<null>" {
+			t.Errorf("project after redacting every session_start = %s, want NULL", got)
+		}
+	})
+
 	t.Run("by session and time range", func(t *testing.T) {
 		b := newBackend(t)
 		res := mustAppend(t, b.Store,

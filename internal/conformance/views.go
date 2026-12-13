@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -164,6 +165,38 @@ func testViews(t *testing.T, b Backend) {
 		only := call(t, b, tools.Describe, `{"include":["help"]}`)
 		if _, ok := only["store"]; ok {
 			t.Errorf("include [help] returned store")
+		}
+	})
+
+	// Last: it adds events, which the subtests above would count.
+	t.Run("v_tool_calls links calls to results", func(t *testing.T) {
+		ev := func(ts, actor, kind, content, payload, parent string) store.Event {
+			e := store.Event{SessionID: "tc", TS: ts, Actor: actor, Kind: kind, Name: "bash", Payload: json.RawMessage(payload),
+				ParentID: parent, Source: store.Source{Adapter: "conformance"}}
+			if content != "" {
+				e.Content = str(content)
+			}
+			return e
+		}
+		calls := mustAppend(t, b.Store,
+			ev("2026-12-05T10:00:00Z", "assistant", "tool_call", "", `{"tool_call_id":"c1","arguments":{}}`, ""),
+			ev("2026-12-05T10:00:01Z", "assistant", "tool_call", "", `{"tool_call_id":"c1","arguments":{}}`, ""), // the id reused
+			ev("2026-12-05T10:00:02Z", "assistant", "tool_call", "", `{"tool_call_id":"c3","arguments":{}}`, ""),
+			ev("2026-12-05T10:00:03Z", "assistant", "tool_call", "", `{"tool_call_id":"c4","arguments":{}}`, ""))
+		results := mustAppend(t, b.Store,
+			ev("2026-12-05T10:00:04Z", "tool", "tool_result", "second", `{"tool_call_id":"c1","is_error":false}`, calls[1].EventID),
+			ev("2026-12-05T10:00:05Z", "tool", "tool_result", "first", `{"tool_call_id":"c1","is_error":false}`, calls[0].EventID),
+			ev("2026-12-05T10:00:06Z", "tool", "tool_result", "unlinked", `{"tool_call_id":"c3","is_error":true}`, ""))
+		got := jsonString(query(t, `SELECT call_event_id, result_event_id, is_error, result_excerpt FROM v_tool_calls
+			WHERE session_id = 'tc' ORDER BY ts`))
+		want := jsonString([][]any{
+			{calls[0].EventID, results[1].EventID, 0, "first"}, // by parent_id, not the other result with the same tool_call_id
+			{calls[1].EventID, results[0].EventID, 0, "second"},
+			{calls[2].EventID, results[2].EventID, 1, "unlinked"}, // by tool_call_id when the result has no parent_id
+			{calls[3].EventID, nil, nil, nil},                     // no result
+		})
+		if got != want {
+			t.Errorf("tool calls\n got %s\nwant %s", got, want)
 		}
 	})
 }

@@ -44,8 +44,7 @@ type Proxy struct {
 	InjectL0    bool   `yaml:"inject_l0"`
 	L0MaxTokens int    `yaml:"l0_max_tokens"`
 	Budget      Budget `yaml:"budget"`
-	// QueueSize bounds the async write queue (§8.1.3). Not in the §12
-	// example; an implementation detail with a default.
+	// QueueSize bounds the async write queue, in turns (§8.1.3).
 	QueueSize int `yaml:"queue_size"`
 	// AllowedHosts are names, besides IP addresses and localhost, that
 	// clients may use in the Host header (§8.1.8).

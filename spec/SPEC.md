@@ -466,6 +466,7 @@ Exposes the four tools over MCP (stdio and Streamable HTTP), targeting the curre
 | `sijill redact --event <id> \| --session <id> \| --before <ts> \| --after <ts> [--dry-run] [--yes] [--vacuum]` | Redaction (§11.2). Lists the targets and asks for confirmation before writing unless `--yes`; `--dry-run` only lists them; `--vacuum` compacts the file afterwards (alone, it only compacts). Never exposed as a model tool. |
 | `sijill project [--rebuild <projection>]` | Run the projector once, or force a full rebuild. |
 | `sijill doctor` | Check FTS5/JSON support, schema version, integrity, projection status. |
+| `sijill config check` | Print the effective configuration with each value's source, and what is wrong with it (§12). |
 | `sijill skill` | Print `SKILL.md`. |
 | `sijill version` | Print the release version. |
 
@@ -635,6 +636,8 @@ scrub:
 telemetry:
   otlp_endpoint: ""
 ```
+
+A key the file does not know is an error, so a typo fails instead of falling back to a default. A `SIJILL_*` variable that names no key is ignored; the reference warns about each one at startup. `sijill config check` prints every key's effective value and its source (default, file or environment; `admin.token` only as set or not), and exits non-zero on an invalid value, an unknown key or an unknown `SIJILL_*` variable. A test keeps this example in step with the keys the code reads.
 
 `projector.summaries.idle_minutes` must be at least 1 when summaries run (`projector.enabled` and `projector.summaries.enabled`). It is not checked otherwise, since nothing reads it.
 

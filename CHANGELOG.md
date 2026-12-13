@@ -9,6 +9,7 @@ First release candidate, built for Linux, macOS and Windows (amd64 and arm64) wi
 ### Added
 
 - `sijill redact` and `POST /sijill/v1/redact`: clear the content of events by id, session or time range, with a dry run, a confirmation prompt and `--vacuum`.
+- `sijill config check`: the effective configuration with the source of each value, and errors for invalid values, unknown file keys and unknown `SIJILL_*` variables (which `serve` also warns about).
 - `sijill skill` prints `SKILL.md`, a guide to the memory commands and views for shell-based agents. It is also in every release archive.
 - `sijill version`.
 - Health reports `divergences`: requests whose history no longer matched their session.

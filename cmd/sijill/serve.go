@@ -49,6 +49,9 @@ func serveCmd(ctx context.Context, args []string, _, stderr io.Writer) int {
 		level = slog.LevelDebug
 	}
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
+	for _, name := range config.UnknownEnv(os.Environ()) {
+		log.Warn("environment variable names no config key and is ignored; see `sijill config check`", "name", name)
+	}
 	if err := serve(ctx, cfg, log, nil); err != nil {
 		log.Error("serve failed", "err", err)
 		return exitFailure
@@ -64,14 +67,24 @@ func loadConfig(named string) (config.Config, error) {
 
 // loadConfigEnv is loadConfig with the environment passed in, for tests.
 func loadConfigEnv(named string, getenv func(string) string) (config.Config, error) {
-	home := getenv("HOME")
+	path, required, home, err := configPath(named, getenv)
+	if err != nil {
+		return config.Config{}, err
+	}
+	return config.Load(path, required, home, getenv)
+}
+
+// configPath resolves which config file to read: the named one, else
+// $SIJILL_CONFIG (both required to exist), else the optional
+// ~/.config/sijill/sijill.yaml. It also returns the home directory.
+func configPath(named string, getenv func(string) string) (path string, required bool, home string, err error) {
+	home = getenv("HOME")
 	if home == "" {
-		var err error
 		if home, err = os.UserHomeDir(); err != nil {
-			return config.Config{}, err
+			return "", false, "", err
 		}
 	}
-	path, required := named, named != ""
+	path, required = named, named != ""
 	if !required {
 		if path = getenv("SIJILL_CONFIG"); path != "" {
 			required = true
@@ -79,7 +92,7 @@ func loadConfigEnv(named string, getenv func(string) string) (config.Config, err
 			path = filepath.Join(home, ".config", "sijill", "sijill.yaml")
 		}
 	}
-	return config.Load(path, required, home, getenv)
+	return path, required, home, nil
 }
 
 // serve runs the proxy and admin listeners until ctx is done, then drains

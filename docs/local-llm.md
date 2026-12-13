@@ -172,7 +172,15 @@ Each takes `--json` to print the exact result the model would get.
 
 Sijill reads `~/.config/sijill/sijill.yaml` if it exists. `--config <file>` or `SIJILL_CONFIG=<file>` names another file, which must then exist. Unknown keys are errors, so a typo doesn't fall back to a default silently.
 
-Every key can also be set by an environment variable: `SIJILL_` plus the key path in upper case, joined by underscores. `proxy.upstream` is `SIJILL_PROXY_UPSTREAM`, and `proxy.budget.max_calls` is `SIJILL_PROXY_BUDGET_MAX_CALLS`. A list, such as `scrub.extra_patterns` (`SIJILL_SCRUB_EXTRA_PATTERNS`), takes a YAML list (`["a", "b"]`) or one item per line. Commas don't separate items, since a pattern can contain one. Environment variables win over the file.
+Every key can also be set by an environment variable: `SIJILL_` plus the key path in upper case, joined by underscores. `proxy.upstream` is `SIJILL_PROXY_UPSTREAM`, and `proxy.budget.max_calls` is `SIJILL_PROXY_BUDGET_MAX_CALLS`. A list, such as `scrub.extra_patterns` (`SIJILL_SCRUB_EXTRA_PATTERNS`), takes a YAML list (`["a", "b"]`) or one item per line. Commas don't separate items, since a pattern can contain one. Environment variables win over the file. A `SIJILL_` variable that matches no key is ignored, and `serve` logs a warning naming it.
+
+To see what Sijill will actually use, and where each value comes from:
+
+```bash
+bin/sijill config check            # add --config <file> to check another file, --json for a script
+```
+
+It lists every key with its value and source (default, file, or the environment variable), and ends with `config check: ok`, or exits with status 1 and lists the invalid values and unknown variables. The admin token is shown only as set or not set.
 
 `serve` and the CLI commands read the same config, so they open the same store. The store path is, in order: `SIJILL_STORE_PATH`, `store.path` from the file, `$XDG_DATA_HOME/sijill/sijill.db`, then `~/.local/share/sijill/sijill.db`. Each CLI command's `--db` flag overrides all of these.
 

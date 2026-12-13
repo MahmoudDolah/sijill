@@ -47,6 +47,7 @@ func commands() map[string]command {
 		"redact":   {"Redact events by id, session or time range", stdinCommand(redactCmd)},
 		"project":  {"Run the projector once, or rebuild a projection", projectCmd},
 		"doctor":   {"Check SQLite capabilities, schema version and integrity", doctor},
+		"config":   {"Check the configuration: effective values, their sources, problems", configCmd},
 		"skill":    {"Print SKILL.md: the views and read-only commands, for shell agents", skillCmd},
 		"version":  {"Print the version", versionCmd},
 	}

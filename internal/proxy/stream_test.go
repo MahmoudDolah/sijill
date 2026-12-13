@@ -3,11 +3,15 @@ package proxy
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/MahmoudDolah/sijill/internal/tools"
 )
 
 // sseFile replays a recorded stream from testdata.
@@ -411,5 +415,82 @@ func TestStreamTurnIsolation(t *testing.T) {
 	}
 	if got := toolResults(t, e.up.requests()[3]); !strings.Contains(got, "did we pick") || strings.Contains(got, "Another") {
 		t.Errorf("next turn: %s", got)
+	}
+}
+
+// toolCallSSE is a stream whose one chunk holds whole tool calls.
+func toolCallSSE(id string, cs ...call) func() (int, string) {
+	var list []string
+	for i, c := range cs {
+		list = append(list, fmt.Sprintf(`{"index":%d,"id":%q,"type":"function","function":{"name":%q,"arguments":%q}}`, i, c.id, c.name, c.args))
+	}
+	return sse(id,
+		`{"index":0,"delta":{"tool_calls":[`+strings.Join(list, ",")+`]},"finish_reason":null}`,
+		`{"index":0,"delta":{},"finish_reason":"tool_calls"}`)
+}
+
+func TestStreamLateMemoryCalls(t *testing.T) {
+	weather := `{"type":"function","function":{"name":"get_weather","parameters":{"type":"object"}}}`
+	tests := []struct {
+		name, tools string
+		last        []func() (int, string)
+		wantText    string
+		wantCalls   []string // tool call ids the client receives
+		wantFinish  string
+	}{
+		{"answered after one refusal", "",
+			[]func() (int, string){toolCallSSE("r3", call{"m3", "memory_read", `{"event_ids":["x"]}`}),
+				sse("r4", `{"index":0,"delta":{"content":"Not found."},"finish_reason":null}`, `{"index":0,"delta":{},"finish_reason":"stop"}`)},
+			"Not found.", nil, "stop"},
+		{"dropped when the model keeps calling", "",
+			[]func() (int, string){toolCallSSE("r3", call{"m3", "memory_read", `{"event_ids":["x"]}`}),
+				toolCallSSE("r4", call{"m4", "memory_describe", `{}`})},
+			"", nil, "stop"},
+		{"dropped from a mixed round, client call kept", weather,
+			[]func() (int, string){toolCallSSE("r3", call{"m3", "memory_read", `{"event_ids":["x"]}`}),
+				toolCallSSE("r4", call{"m4", "memory_query", `{"sql":"SELECT 1"}`}, call{"c1", "get_weather", `{}`})},
+			"", []string{"c1"}, "tool_calls"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := defaultOpts()
+			opts.Budget = tools.Limits{Calls: 1, ResultTokens: 12000, Wall: 10 * time.Second}
+			e := newEnv(t, opts)
+			e.up.push(
+				toolCallSSE("r1", call{"m1", "memory_search", `{"query":"price"}`}),
+				toolCallSSE("r2", call{"m2", "memory_search", `{"query":"column"}`}), // budget_exhausted
+			)
+			e.up.push(tt.last...)
+			extra := ""
+			if tt.tools != "" {
+				extra = `"tools":[` + tt.tools + `],`
+			}
+			code, body := e.chat(streamReq(extra, streamUser))
+			if code != 200 {
+				t.Fatalf("status %d: %s", code, body)
+			}
+			got := parseStream(t, body)
+			got.wellFormed(t)
+			if got.text() != tt.wantText {
+				t.Errorf("text %q, want %q", got.text(), tt.wantText)
+			}
+			var ids []string
+			for _, c := range got.toolCalls() {
+				ids = append(ids, c.(map[string]any)["id"].(string))
+			}
+			if strings.Join(ids, ",") != strings.Join(tt.wantCalls, ",") {
+				t.Errorf("client got calls %v, want %v", ids, tt.wantCalls)
+			}
+			if f := got.finishes(); len(f) != 1 || f[0] != tt.wantFinish {
+				t.Errorf("finish %v, want %s", f, tt.wantFinish)
+			}
+			msgs := sentMessages(t, e.up.requests()[3])
+			if c, _ := msgs[len(msgs)-1]["content"].(string); !strings.Contains(c, "off for the rest of this turn") {
+				t.Errorf("late call answered %q", c)
+			}
+			if pub := publicMemoryCalls(e.events()); len(pub) != 0 {
+				t.Errorf("memory calls recorded as public: %v", pub)
+			}
+		})
 	}
 }

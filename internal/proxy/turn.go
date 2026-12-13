@@ -137,7 +137,7 @@ func (t *turn) run(w http.ResponseWriter) {
 
 	budget := tools.NewTurnBudget(s.opts.Budget)
 	var usage usageSum
-	toolsOn := inject
+	toolsOn, lateLeft := inject, lateRounds
 	maxRounds := s.opts.Budget.Calls + 2
 	for round := 0; ; round++ {
 		if round >= maxRounds {
@@ -163,13 +163,15 @@ func (t *turn) run(w http.ResponseWriter) {
 			return
 		}
 
-		var memCalls []toolCall
-		if toolsOn {
-			for _, c := range am.ToolCalls {
-				if s.memory[c.Function.Name] {
-					memCalls = append(memCalls, c)
-				}
-			}
+		memCalls, clientCalls := t.splitCalls(am.ToolCalls, inject)
+		late := len(memCalls) > 0 && !toolsOn
+		if late && lateLeft == 0 {
+			// The model still calls memory after its late calls were refused:
+			// drop them, so the client never sees a tool it did not declare.
+			t.holdDropped(memCalls, cr.Model)
+			am.ToolCalls = clientCalls
+			rep.body = withoutMemoryCalls(rep.body, s.memory)
+			memCalls = nil
 		}
 		if len(memCalls) == 0 {
 			if round > 0 {
@@ -184,8 +186,11 @@ func (t *turn) run(w http.ResponseWriter) {
 			t.recordResponse(am, cr.Model)
 			return
 		}
+		if late {
+			lateLeft--
+		}
 
-		next, exhausted, err := t.runMemoryCalls(am, memCalls, cr.Model, budget, true)
+		next, exhausted, err := t.runMemoryCalls(am, memCalls, cr.Model, budget, true, late)
 		if errors.Is(err, errFailOpen) {
 			s.log.Error("memory tool unavailable; forwarding without memory")
 			s.forwardRaw(w, t.r, t.body)
@@ -214,13 +219,89 @@ func (t *turn) upstreamBody(msgs []json.RawMessage, toolsOn bool) []byte {
 	return mustJSON(out)
 }
 
+// lateRounds is how many times a turn answers memory calls the model makes
+// after the memory tools were withdrawn, before it drops them (§8.1.6 rule 4).
+const lateRounds = 1
+
+// lateResult answers a memory call made after the memory tools were
+// withdrawn. The call is not run.
+const lateResult = `{"error":{"code":"` + tools.CodeBudgetExhausted + `","message":"memory tools are off for the rest of this turn","hint":"Answer with what you have."}}`
+
+// splitCalls separates a response's memory calls from the client's. A call
+// is a memory call only when the memory tools were injected for this
+// request; otherwise a memory_* name is the client's own tool (§8.1.4).
+func (t *turn) splitCalls(calls []toolCall, inject bool) (memory, client []toolCall) {
+	for _, c := range calls {
+		if inject && t.s.memory[c.Function.Name] {
+			memory = append(memory, c)
+		} else {
+			client = append(client, c)
+		}
+	}
+	return memory, client
+}
+
+// holdDropped records memory calls removed from a final response as
+// internal tool calls without results (§8.1.6 rules 4 and 5).
+func (t *turn) holdDropped(calls []toolCall, model string) {
+	t.s.log.Warn("model called memory tools after they were withdrawn; dropping the calls", "calls", len(calls))
+	o := eventOpts{session: t.session, ts: t.s.opts.Now(), model: model, internal: true}
+	t.hold(job{events: messageEvents(message{Role: "assistant", ToolCalls: calls}, o)})
+}
+
+// withoutMemoryCalls removes memory calls from a non-streamed response. If
+// no call is left, a "tool_calls" finish reason becomes "stop" and null
+// content "".
+// The body is returned unchanged if it cannot be re-encoded.
+func withoutMemoryCalls(body []byte, memory map[string]bool) []byte {
+	var resp map[string]json.RawMessage
+	var choices []map[string]json.RawMessage
+	if json.Unmarshal(body, &resp) != nil || json.Unmarshal(resp["choices"], &choices) != nil || len(choices) == 0 {
+		return body
+	}
+	var msg map[string]json.RawMessage
+	var calls []json.RawMessage
+	if json.Unmarshal(choices[0]["message"], &msg) != nil {
+		return body
+	}
+	_ = json.Unmarshal(msg["tool_calls"], &calls)
+	kept := []json.RawMessage{}
+	for _, c := range calls {
+		var tc toolCall
+		if json.Unmarshal(c, &tc) == nil && memory[tc.Function.Name] {
+			continue
+		}
+		kept = append(kept, c)
+	}
+	if len(kept) > 0 {
+		msg["tool_calls"] = mustJSON(kept)
+	} else {
+		delete(msg, "tool_calls")
+		if isNull(msg["content"]) {
+			msg["content"] = mustJSON("")
+		}
+		if isToolCallsFinish(choices[0]["finish_reason"]) {
+			choices[0]["finish_reason"] = mustJSON("stop")
+		}
+	}
+	choices[0]["message"] = mustJSON(msg)
+	resp["choices"] = mustJSON(choices)
+	out, err := json.Marshal(resp)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
 // runMemoryCalls executes the memory calls of one response (§8.1.6) and
 // returns the assistant and tool messages to append. The assistant message
 // carries only the memory calls; client calls in a mixed response are
 // dropped, and the model asks for them again after the re-query.
 // recordText is false when streaming, where the round's text is recorded
-// with the final message instead (§8.1.7 rule 6).
-func (t *turn) runMemoryCalls(am message, calls []toolCall, model string, budget tools.Budget, recordText bool) ([]json.RawMessage, bool, error) {
+// with the final message instead (§8.1.7 rule 6). late calls came after the
+// memory tools were withdrawn: they are not run, and each is answered
+// budget_exhausted (§8.1.6 rule 4).
+func (t *turn) runMemoryCalls(am message, calls []toolCall, model string, budget tools.Budget, recordText, late bool) ([]json.RawMessage, bool, error) {
 	s, ctx := t.s, t.r.Context()
 	now := s.opts.Now()
 	o := eventOpts{session: t.session, ts: now, model: model, internal: true}
@@ -242,7 +323,13 @@ func (t *turn) runMemoryCalls(am message, calls []toolCall, model string, budget
 		if args == "" {
 			args = "{}"
 		}
-		out := s.tools.Call(ctx, c.Function.Name, json.RawMessage(args), budget)
+		var out json.RawMessage
+		if late {
+			_ = budget.Begin() // counted as begun (§8.1.6 rule 6), never run
+			out = json.RawMessage(lateResult)
+		} else {
+			out = s.tools.Call(ctx, c.Function.Name, json.RawMessage(args), budget)
+		}
 		code := errorCode(out)
 		switch code {
 		case tools.CodeUnavailable, tools.CodeInternal:

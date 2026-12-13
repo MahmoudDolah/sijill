@@ -1,0 +1,10 @@
+.git
+.github
+.claude
+bin
+dist
+eval
+testdata
+*.db
+*.db-wal
+*.db-shm

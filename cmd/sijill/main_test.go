@@ -20,6 +20,7 @@ func TestUsage(t *testing.T) {
 		{"no args", nil, exitUsage, "", "usage: sijill"},
 		{"help", []string{"help"}, exitOK, "usage: sijill", ""},
 		{"--help", []string{"--help"}, exitOK, "doctor", ""},
+		{"version", []string{"version"}, exitOK, "sijill " + sijill.Version + " (go", ""},
 		{"unknown", []string{"frobnicate"}, exitUsage, "", `unknown command "frobnicate"`},
 	}
 	for _, tt := range tests {

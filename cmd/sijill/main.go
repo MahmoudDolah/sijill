@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"sort"
 	"syscall"
 
@@ -47,6 +48,7 @@ func commands() map[string]command {
 		"project":  {"Run the projector once, or rebuild a projection", projectCmd},
 		"doctor":   {"Check SQLite capabilities, schema version and integrity", doctor},
 		"skill":    {"Print SKILL.md: the views and read-only commands, for shell agents", skillCmd},
+		"version":  {"Print the version", versionCmd},
 	}
 }
 
@@ -101,5 +103,12 @@ func skillCmd(_ context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	fmt.Fprint(stdout, sijill.Skill)
+	return exitOK
+}
+
+// versionCmd prints the release version (set at build time, see Makefile)
+// and the toolchain and platform it was built for.
+func versionCmd(_ context.Context, _ []string, stdout, _ io.Writer) int {
+	fmt.Fprintf(stdout, "sijill %s (%s %s/%s)\n", sijill.Version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 	return exitOK
 }

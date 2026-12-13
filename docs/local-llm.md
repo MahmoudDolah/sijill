@@ -23,17 +23,38 @@ This guide covers building Sijill, running it in front of llama.cpp, configuring
 
 ## What you need
 
-- **Go** (the version in `go.mod`), to build the binary. It is pure Go with no cgo, so it needs no C toolchain.
+- **The `sijill` binary**: a [release archive](#1-get-the-binary), or Go (the version in `go.mod`) to build it. It is pure Go with no cgo, so building needs no C toolchain.
 - **A model server with an OpenAI-compatible `/v1/chat/completions` endpoint that supports tool calls.** The memory tools are ordinary function tools, so a server or chat template that ignores `tools` gives the model no memory. llama.cpp is the server the project tests against; the [other servers](#other-model-servers) should work but are untested.
 - **A model that calls tools reliably.** The evaluation so far used Qwen3-4B and Qwen3-8B, Q4_K_M quantization, on an 8 GB GPU. See [what to expect](#what-to-expect) before picking a very small model.
 
-## 1. Build
+## 1. Get the binary
+
+**From a release.** Each release has an archive per platform (Linux, macOS and Windows; amd64 and arm64) holding the `sijill` binary, this project's README, CHANGELOG and `SKILL.md`, plus a `SHA256SUMS` file. Check the download, unpack it, and put `sijill` somewhere on your `PATH`; the commands below write it as `bin/sijill`.
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf sijill_<version>_linux_amd64.tar.gz
+```
+
+**From source.**
 
 ```bash
 make build
 ```
 
-This writes `bin/sijill`.
+This writes `bin/sijill`. `make dist` builds the release archives into `dist/`; they are byte-identical to the published ones when built from the same tag with the toolchain in `go.mod`.
+
+**As a container.** The image runs `sijill serve` with the store in the `/data` volume. Inside the container both listeners bind `0.0.0.0`, so publish the ports on `127.0.0.1` only: the admin port can write to and redact the log.
+
+```bash
+docker run -d --name sijill -v sijill-data:/data \
+  -p 127.0.0.1:8787:8787 -p 127.0.0.1:8788:8788 \
+  -e SIJILL_PROXY_UPSTREAM=http://host.docker.internal:8080/v1 \
+  --add-host host.docker.internal:host-gateway \
+  ghcr.io/mahmouddolah/sijill:<version>
+```
+
+Other commands run the same way: `docker exec sijill sijill doctor`.
 
 ## 2. Start the model server
 

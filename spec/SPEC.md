@@ -467,6 +467,7 @@ Exposes the four tools over MCP (stdio and Streamable HTTP), targeting the curre
 | `sijill project [--rebuild <projection>]` | Run the projector once, or force a full rebuild. |
 | `sijill doctor` | Check FTS5/JSON support, schema version, integrity, projection status. |
 | `sijill skill` | Print `SKILL.md`. |
+| `sijill version` | Print the release version. |
 
 A `SKILL.md` describing the views and commands SHOULD ship with the binary for shell-based agents. The reference embeds it (`sijill skill` prints it) and puts it in every release archive; it is written as an agent skill (YAML front matter with `name` and `description`), and a test checks that it names every view in §5.
 

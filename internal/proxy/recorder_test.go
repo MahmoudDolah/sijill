@@ -42,7 +42,7 @@ type failingStore struct {
 	fail atomic.Bool
 }
 
-func (f *failingStore) Record(ctx context.Context, evs []store.RecordEvent, chains []store.ChainUpdate) ([]store.AppendResult, error) {
+func (f *failingStore) Record(ctx context.Context, evs []store.LinkedEvent, chains []store.ChainUpdate) ([]store.AppendResult, error) {
 	if f.fail.Load() {
 		return nil, errors.New("disk full")
 	}

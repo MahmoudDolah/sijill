@@ -54,7 +54,7 @@ func TestRecordIsOneTransaction(t *testing.T) {
 		Payload: json.RawMessage(`{"tool_call_id":"c1","arguments":{}}`), Source: src, Internal: true}
 	result := Event{SessionID: "s1", TS: "2026-12-01T10:00:00Z", Actor: "tool", Kind: "tool_result",
 		Payload: json.RawMessage(`{"tool_call_id":"c1","is_error":false}`), Source: src, Internal: true}
-	res, err := s.Record(ctx, []RecordEvent{{Event: call}, {Event: result, ParentToolCallID: "c1"}},
+	res, err := s.Record(ctx, []LinkedEvent{{Event: call}, {Event: result, ParentToolCallID: "c1"}},
 		[]ChainUpdate{{SessionID: "s1", From: 0, Hashes: []string{"a", "b"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +65,7 @@ func TestRecordIsOneTransaction(t *testing.T) {
 	}
 
 	bad := Event{SessionID: "s1", TS: "not a time", Actor: "user", Kind: "message", Source: src}
-	if _, err := s.Record(ctx, []RecordEvent{{Event: call}, {Event: bad}},
+	if _, err := s.Record(ctx, []LinkedEvent{{Event: call}, {Event: bad}},
 		[]ChainUpdate{{SessionID: "s1", From: 2, Hashes: []string{"c"}}}); err == nil {
 		t.Fatal("Record with an invalid event succeeded")
 	}

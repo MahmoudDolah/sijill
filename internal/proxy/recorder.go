@@ -132,9 +132,9 @@ func (r *recorder) write(ctx context.Context, j job) {
 	if len(j.events) == 0 && len(j.chains) == 0 {
 		return
 	}
-	evs := make([]store.RecordEvent, len(j.events))
+	evs := make([]store.LinkedEvent, len(j.events))
 	for i, p := range j.events {
-		evs[i] = store.RecordEvent{Event: p.ev, ParentToolCallID: p.parentToolCallID}
+		evs[i] = store.LinkedEvent{Event: p.ev, ParentToolCallID: p.parentToolCallID}
 	}
 	updates := make([]store.ChainUpdate, len(j.chains))
 	for i, c := range j.chains {

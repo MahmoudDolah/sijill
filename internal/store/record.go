@@ -8,14 +8,6 @@ import (
 	"fmt"
 )
 
-// RecordEvent is an event the proxy records, plus the tool_call_id of the
-// call it answers. Record resolves that id to the call's event_id, which
-// becomes ParentID, looking first at calls earlier in the same batch.
-type RecordEvent struct {
-	Event
-	ParentToolCallID string
-}
-
 // ChainUpdate replaces a session's hash chain from position From+1 onward
 // with Hashes, as SaveChain does (SPEC §8.1.2).
 type ChainUpdate struct {
@@ -24,64 +16,14 @@ type ChainUpdate struct {
 	Hashes    []string
 }
 
-// Record writes one proxy turn in one transaction: its events in order and
-// its session chain updates (SPEC §8.1.3, §4.1 S3). Either all of it is
-// stored or none of it, so the chain never claims messages that were not
-// written, and a crash never leaves events whose chain is missing (which
-// would make the next request record them again). Unlike Append it does not
-// deduplicate on source.ref: proxy events have none.
-func (s *Store) Record(ctx context.Context, events []RecordEvent, chains []ChainUpdate) ([]AppendResult, error) {
-	rows := make([]row, len(events))
-	for i := range events {
-		r, err := s.prepare(events[i].Event)
-		if err != nil {
-			return nil, &ValidationError{Index: i, Err: err}
-		}
-		rows[i] = r
-	}
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("record: begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }() // no-op after Commit
-
-	type call struct{ eventID, name string }
-	calls := map[string]call{} // session + "\x00" + tool_call_id -> the call written earlier in this batch
-	results := make([]AppendResult, len(rows))
-	for i := range rows {
-		r := &rows[i]
-		if id := events[i].ParentToolCallID; id != "" && r.parentID == "" {
-			c, ok := calls[r.sessionID+"\x00"+id]
-			if !ok {
-				if c.eventID, c.name, err = findToolCallTx(ctx, tx, r.sessionID, id); err != nil {
-					return nil, err
-				}
-			}
-			r.parentID = c.eventID // "" when the call was never recorded
-			if r.name == "" {
-				r.name = c.name
-			}
-		}
-		res, err := s.insert(ctx, tx, r)
-		if err != nil {
-			return nil, fmt.Errorf("record event %d: %w", i, err)
-		}
-		results[i] = res
-		if r.kind == "tool_call" {
-			if id := payloadToolCallID(events[i].Payload); id != "" {
-				calls[r.sessionID+"\x00"+id] = call{res.EventID, r.name}
-			}
-		}
-	}
-	for _, c := range chains {
-		if err := saveChainTx(ctx, tx, c.SessionID, c.From, c.Hashes); err != nil {
-			return nil, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("record: commit: %w", err)
-	}
-	return results, nil
+// Record writes one proxy turn in one transaction: its events in order,
+// with parents resolved as AppendLinked does, and its session chain
+// updates (SPEC §8.1.3, §4.1 S3). Either all of it is stored or none of
+// it, so the chain never claims messages that were not written, and a
+// crash never leaves events whose chain is missing (which would make the
+// next request record them again).
+func (s *Store) Record(ctx context.Context, events []LinkedEvent, chains []ChainUpdate) ([]AppendResult, error) {
+	return s.write(ctx, events, chains)
 }
 
 // findToolCallTx is FindToolCall inside a write transaction, so it sees

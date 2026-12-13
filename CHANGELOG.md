@@ -21,6 +21,7 @@ First release candidate, built for Linux, macOS and Windows (amd64 and arm64) wi
 - Overlapping requests of one conversation (a retry, parallel sub-agents) no longer record the same messages twice or make the next turn replay history.
 - Tool-call arguments are compared in canonical JSON form, so clients that re-serialize them no longer replay their history on every turn. Sessions recorded by an older build replay once, at their first message with tool calls.
 - The store runs with `synchronous=NORMAL` (safe in WAL mode); recording is about 2.7× faster.
+- `sijill import claude-code` writes 500 records per transaction instead of one; an invalid record is still skipped alone. A 5,000-record import took 1.7 s instead of 2.5 s.
 - Both listeners refuse browser requests and unknown `Host` names; the admin API needs `Content-Type: application/json` and, when `admin.token` is set, a bearer token.
 - Redaction removes words from the search index's stored data and recomputes a session's project.
 - `v_tool_calls` uses index lookups and no longer times out on large stores.

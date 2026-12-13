@@ -36,7 +36,7 @@ type Store interface {
 	GetSession(ctx context.Context, sessionID string) (store.SessionRef, error)
 	Facts(ctx context.Context, n int) ([]store.Fact, error)
 	LoadChains(ctx context.Context) ([]store.Chain, error)
-	Record(ctx context.Context, events []store.RecordEvent, chains []store.ChainUpdate) ([]store.AppendResult, error)
+	Record(ctx context.Context, events []store.LinkedEvent, chains []store.ChainUpdate) ([]store.AppendResult, error)
 }
 
 // Tools runs memory tools; *tools.Tools implements it.

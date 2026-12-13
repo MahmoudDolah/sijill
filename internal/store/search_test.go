@@ -26,8 +26,8 @@ func TestSearchSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.QueryUsed != `"migrat"* "NOT"` {
-		t.Errorf("query_used = %q, want the fallback", res.QueryUsed)
+	if res.QueryUsed != `migrat*` || !res.Rewritten {
+		t.Errorf("query_used = %q, rewritten %v, want the dangling NOT dropped", res.QueryUsed, res.Rewritten)
 	}
 	res, err = s.Search(ctx, SearchRequest{Query: "prc_v2", Limit: 10})
 	if err != nil || len(res.Hits) != 1 || res.Total != 1 {

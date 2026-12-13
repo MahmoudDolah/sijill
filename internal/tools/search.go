@@ -32,6 +32,10 @@ type SearchOutput struct {
 const emptyHint = `No matches. Try broader or fewer words, alternatives with OR (deploy OR release), ` +
 	`or a prefix (migrat*).`
 
+// rewrittenHint tells the model its query did not run as written (§6.3).
+const rewrittenHint = `Your query was changed to parse; query_used is what ran. AND, OR and NOT each need ` +
+	`a term or (group) on both sides: write a NOT b, not a AND NOT b or NOT b alone.`
+
 // Search runs memory_search (SPEC §6.3).
 func (t *Tools) Search(ctx context.Context, in SearchInput) (SearchOutput, error) {
 	limit := in.Limit
@@ -57,6 +61,13 @@ func (t *Tools) Search(ctx context.Context, in SearchInput) (SearchOutput, error
 		h := emptyHint
 		if in.Offset > 0 && res.Total > 0 {
 			h = "No more matches past this offset."
+		}
+		out.Hint = &h
+	}
+	if res.Rewritten {
+		h := rewrittenHint
+		if out.Hint != nil {
+			h = *out.Hint + " " + h
 		}
 		out.Hint = &h
 	}

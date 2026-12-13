@@ -246,7 +246,8 @@ Input: `query` (required), optional filters `session_id`, `actor[]`, `kind[]`, `
 
 Behavior:
 
-- **Query syntax.** Accept bare terms, `"phrases"`, `OR`, `AND`, `NOT` (uppercase, as in FTS5), balanced parentheses, and a trailing `*` on a term or phrase. Every other token, including column filters (`content:foo`), `NEAR(…)`, `^` and terms with punctuation (`prc-usd`, `a.b`), is treated as literal text by quoting it, never as an FTS5 operator and never as an error. A NUL character separates tokens, like a space. If the sanitized query still fails to parse (for example a leading `NOT`, a dangling `OR` or unbalanced parentheses), retry once with every token quoted. Always report the query actually run in `query_used`.
+- **Query syntax.** Accept bare terms, `"phrases"`, `OR`, `AND`, `NOT` (uppercase, as in FTS5), balanced parentheses, and a trailing `*` on a term or phrase. Every other token, including column filters (`content:foo`), `NEAR(…)`, `^` and terms with punctuation (`prc-usd`, `a.b`), is treated as literal text by quoting it, never as an FTS5 operator and never as an error. A NUL character separates tokens, like a space.
+- **Repair.** In FTS5, `AND`, `OR` and `NOT` are all binary, so `a AND NOT b`, a dangling `OR` or a leading `NOT` would not parse. Before the query runs, these rules are applied until none applies: an unmatched `)` is dropped and an unmatched `(` is closed at the end; empty parentheses are dropped; `AND NOT` becomes `NOT`; a `NOT` with no term or group on its left is dropped together with the term or group it applies to (FTS5 cannot search for "everything but `b`", and searching `b` instead would invert the query); any other operator without a term or group on each side is dropped. A query left empty returns no hits. If the result still fails to parse, retry once with every token quoted. Always report the query actually run in `query_used`; when it was repaired or quoted, the result's `hint` says so, whether or not there are hits.
 - **Filters.** `since` and `until` are RFC 3339 timestamps, normalized as in §3.3; an unparsable value is `invalid_argument`. A `session_id` that names no session is `not_found`.
 - **Ranking.** `bm25` with `content` weighted 1.0 and `name` weighted 2.0, ties broken by newer `ts`. Implementations MAY use other ranking and MUST report it in `memory_describe.help`.
 - **Snippets.** Each hit carries a snippet of about 32 tokens around the match, with matches wrapped in `«` `»`.
@@ -620,7 +621,7 @@ A backend conforms to Sijill 0.1 if it passes the conformance suite, which cover
 | Ordering | `seq` contiguous per session under concurrent appends. |
 | Idempotency | Duplicate `source.ref` returns the original ids with `duplicate: true`. |
 | Truncation | Content over 32 KiB is truncated as specified and the blob is retrievable. |
-| Search | Phrase, OR, NOT and prefix queries; filters; paging; snippets; `query_used` fallback; empty-result hint; internal events excluded by default. |
+| Search | Phrase, OR, NOT and prefix queries; operator and parenthesis repair, with its hint; filters; paging; snippets; empty-result hint; internal events excluded by default. |
 | Read | By ids, window and range; limits; redacted events shown as gaps. |
 | Query safety | Writes, ATTACH, PRAGMA and multiple statements rejected with `forbidden`; reads of base tables rejected with `forbidden`, including through a subquery or a CTE named like a view; recursive CTEs over the views allowed; timeout enforced; row and cell caps applied. |
 | Views | Every view and column in §5 exists with the documented meaning. |

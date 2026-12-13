@@ -2,6 +2,8 @@ module github.com/MahmoudDolah/sijill
 
 go 1.26.0
 
+toolchain go1.26.12
+
 require (
 	github.com/mattn/go-sqlite3 v1.14.53
 	github.com/oklog/ulid/v2 v2.1.2

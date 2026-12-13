@@ -1,10 +1,11 @@
 # Sijill build targets. See CLAUDE.md "Commands".
 
 GOLANGCI_LINT_VERSION := v2.15.0
+GOVULNCHECK_VERSION   := v1.11.0
 BIN                   := $(CURDIR)/bin
 GOLANGCI_LINT         := $(BIN)/golangci-lint
 
-.PHONY: all build test lint conformance spike spec-check eval tools clean
+.PHONY: all build test lint conformance spike spec-check eval tools vuln clean
 
 all: build test lint
 
@@ -37,6 +38,10 @@ eval:
 	$(MAKE) -C eval
 
 tools: $(GOLANGCI_LINT)
+
+# Known vulnerabilities in the code paths the binary uses.
+vuln:
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 # Installs the pinned golangci-lint into ./bin so local and CI versions match.
 $(GOLANGCI_LINT):

@@ -748,3 +748,132 @@ func TestUpstreamErrorInFollowUpRound(t *testing.T) {
 		t.Errorf("events after the retry: %s", got)
 	}
 }
+
+// publicMemoryCalls lists memory tool calls recorded as public events: a
+// memory call must never be recorded as the client's (§8.1.6 rule 5).
+func publicMemoryCalls(rows []row) []string {
+	var out []string
+	for _, r := range rows {
+		if r.kind == "tool_call" && !r.internal && strings.HasPrefix(r.name, "memory_") {
+			out = append(out, r.name)
+		}
+	}
+	return out
+}
+
+func TestLateMemoryCalls(t *testing.T) {
+	weather := `{"type":"function","function":{"name":"get_weather","parameters":{"type":"object"}}}`
+	tests := []struct {
+		name       string
+		tools      string // the client's own tools
+		last       []func(*testing.T) func() (int, string)
+		wantBody   []string // in the client's body
+		notBody    []string
+		wantFinish string
+		wantCalls  string // X-Sijill-Memory-Calls
+		wantReqs   int
+	}{
+		{
+			name: "answered after one refusal",
+			last: []func(*testing.T) func() (int, string){
+				func(t *testing.T) func() (int, string) {
+					return calls(t, call{"m3", "memory_read", `{"event_ids":["x"]}`})
+				},
+				func(t *testing.T) func() (int, string) { return answer(t, "I could not find it.") },
+			},
+			wantBody: []string{"I could not find it."}, notBody: []string{"memory_read"},
+			wantFinish: "stop", wantCalls: "3", wantReqs: 4,
+		},
+		{
+			name: "dropped when the model keeps calling",
+			last: []func(*testing.T) func() (int, string){
+				func(t *testing.T) func() (int, string) {
+					return calls(t, call{"m3", "memory_read", `{"event_ids":["x"]}`})
+				},
+				func(t *testing.T) func() (int, string) { return calls(t, call{"m4", "memory_describe", `{}`}) },
+			},
+			notBody:    []string{"memory_", "tool_calls\":"},
+			wantFinish: "stop", wantCalls: "3", wantReqs: 4,
+		},
+		{
+			name:  "dropped from a mixed response, client call kept",
+			tools: weather,
+			last: []func(*testing.T) func() (int, string){
+				func(t *testing.T) func() (int, string) {
+					return calls(t, call{"m3", "memory_read", `{"event_ids":["x"]}`})
+				},
+				func(t *testing.T) func() (int, string) {
+					return calls(t, call{"m4", "memory_query", `{"sql":"SELECT 1"}`}, call{"c1", "get_weather", `{}`})
+				},
+			},
+			wantBody: []string{`"c1"`, "get_weather"}, notBody: []string{"memory_"},
+			wantFinish: "tool_calls", wantCalls: "3", wantReqs: 4,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := defaultOpts()
+			opts.Budget = tools.Limits{Calls: 1, ResultTokens: 12000, Wall: 10 * time.Second}
+			e := newEnv(t, opts)
+			e.up.push(
+				calls(t, call{"m1", "memory_search", `{"query":"price"}`}),
+				calls(t, call{"m2", "memory_search", `{"query":"column"}`}), // budget_exhausted: tools withdrawn
+			)
+			for _, f := range tt.last {
+				e.up.push(f(t))
+			}
+			extra := ""
+			if tt.tools != "" {
+				extra = `"tools":[` + tt.tools + `],`
+			}
+			code, body := e.chat(`{"model":"m",` + extra + `"messages":[` + user1 + `]}`)
+			if code != 200 {
+				t.Fatalf("status %d: %s", code, body)
+			}
+			for _, s := range tt.wantBody {
+				if !strings.Contains(body, s) {
+					t.Errorf("body lacks %s: %s", s, body)
+				}
+			}
+			for _, s := range tt.notBody {
+				if strings.Contains(body, s) {
+					t.Errorf("body has %s: %s", s, body)
+				}
+			}
+			var resp chatResponse
+			if err := json.Unmarshal([]byte(body), &resp); err != nil || len(resp.Choices) != 1 ||
+				resp.Choices[0].FinishReason == nil || *resp.Choices[0].FinishReason != tt.wantFinish {
+				t.Errorf("finish_reason in %s, want %s", body, tt.wantFinish)
+			}
+			if got := e.header.Get("X-Sijill-Memory-Calls"); got != tt.wantCalls {
+				t.Errorf("X-Sijill-Memory-Calls %s, want %s", got, tt.wantCalls)
+			}
+			sent := e.up.requests()
+			if len(sent) != tt.wantReqs {
+				t.Fatalf("%d upstream requests, want %d", len(sent), tt.wantReqs)
+			}
+			// The late call is refused without running, and the re-query has no memory tools.
+			msgs := sentMessages(t, sent[3])
+			if c, _ := msgs[len(msgs)-1]["content"].(string); !strings.Contains(c, "off for the rest of this turn") {
+				t.Errorf("late call answered %q", c)
+			}
+			for _, name := range sentTools(t, sent[3]) {
+				if strings.HasPrefix(name, "memory_") {
+					t.Errorf("memory tool %s offered after withdrawal", name)
+				}
+			}
+			if pub := publicMemoryCalls(e.events()); len(pub) != 0 {
+				t.Errorf("memory calls recorded as public: %v", pub)
+			}
+		})
+	}
+
+	t.Run("client's own memory_search passes through", func(t *testing.T) {
+		e := newEnv(t, defaultOpts())
+		e.up.push(calls(t, call{"c1", "memory_search", `{"q":"x"}`}))
+		_, body := e.chat(`{"model":"m","tools":[{"type":"function","function":{"name":"memory_search"}}],"messages":[` + user1 + `]}`)
+		if !strings.Contains(body, `"c1"`) {
+			t.Errorf("client's own call not returned: %s", body)
+		}
+	})
+}

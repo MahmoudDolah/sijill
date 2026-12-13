@@ -314,6 +314,12 @@ func emptyDelta(d map[string]json.RawMessage) bool {
 	return true
 }
 
+// isToolCallsFinish reports whether a finish_reason is "tool_calls".
+func isToolCallsFinish(f json.RawMessage) bool {
+	var s string
+	return json.Unmarshal(f, &s) == nil && s == "tool_calls"
+}
+
 func isNull(v json.RawMessage) bool { return len(v) == 0 || string(bytes.TrimSpace(v)) == "null" }
 
 // finish ends the client stream (rule 3): client calls, finish_reason,
@@ -373,7 +379,7 @@ func (t *turn) runStream(w http.ResponseWriter) {
 	}
 	out := newClientStream(w)
 	budget := tools.NewTurnBudget(s.opts.Budget)
-	toolsOn, failedOpen := inject, false
+	toolsOn, failedOpen, lateLeft := inject, false, lateRounds
 	maxRounds := s.opts.Budget.Calls + 2
 	for round := 0; ; round++ {
 		if round >= maxRounds {
@@ -416,16 +422,21 @@ func (t *turn) runStream(w http.ResponseWriter) {
 			return
 		}
 
-		var memCalls, clientCalls []toolCall
-		for _, c := range res.calls {
-			if toolsOn && !failedOpen && s.memory[c.Function.Name] {
-				memCalls = append(memCalls, c)
-			} else {
-				clientCalls = append(clientCalls, c)
+		memCalls, clientCalls := t.splitCalls(res.calls, inject)
+		late := len(memCalls) > 0 && (!toolsOn || failedOpen)
+		finish := res.finish
+		if late && (lateLeft == 0 || failedOpen) {
+			// Calls after the tools were withdrawn, already refused once, or
+			// after failing open (rule 8), where nothing could answer them:
+			// drop them, so the client never sees a tool it did not declare.
+			t.holdDropped(memCalls, out.modelName())
+			memCalls = nil
+			if len(clientCalls) == 0 && isToolCallsFinish(finish) {
+				finish = nil // finish sends "stop"
 			}
 		}
 		if len(memCalls) == 0 {
-			out.finish(clientCalls, res.finish)
+			out.finish(clientCalls, finish)
 			if !out.broken {
 				am := message{Role: "assistant", Content: mustJSON(out.text.String()), ToolCalls: clientCalls}
 				t.recordResponse(am, out.modelName())
@@ -437,7 +448,10 @@ func (t *turn) runStream(w http.ResponseWriter) {
 		if res.text != "" {
 			content = mustJSON(res.text)
 		}
-		next, exhausted, err := t.runMemoryCalls(message{Content: content}, memCalls, out.modelName(), budget, false)
+		if late {
+			lateLeft--
+		}
+		next, exhausted, err := t.runMemoryCalls(message{Content: content}, memCalls, out.modelName(), budget, false, late)
 		if errors.Is(err, errFailOpen) {
 			s.log.Error("memory tool unavailable; continuing the stream without memory")
 			failedOpen = true

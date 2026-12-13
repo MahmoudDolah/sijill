@@ -246,7 +246,8 @@ Input: `query` (required), optional filters `session_id`, `actor[]`, `kind[]`, `
 
 Behavior:
 
-- **Query syntax.** Accept bare terms, `"phrases"`, `OR`, `AND`, `NOT` (uppercase, as in FTS5), balanced parentheses, and a trailing `*` on a term or phrase. Every other token, including column filters (`content:foo`), `NEAR(…)`, `^` and terms with punctuation (`prc-usd`, `a.b`), is treated as literal text by quoting it, never as an FTS5 operator and never as an error. A NUL character separates tokens, like a space. If the sanitized query still fails to parse (for example a leading `NOT`, a dangling `OR` or unbalanced parentheses), retry once with every token quoted. Always report the query actually run in `query_used`.
+- **Query syntax.** Accept bare terms, `"phrases"`, `OR`, `AND`, `NOT` (uppercase, as in FTS5), balanced parentheses, and a trailing `*` on a term or phrase. Every other token, including column filters (`content:foo`), `NEAR(…)`, `^` and terms with punctuation (`prc-usd`, `a.b`), is treated as literal text by quoting it, never as an FTS5 operator and never as an error. A NUL character separates tokens, like a space.
+- **Repair.** In FTS5, `AND`, `OR` and `NOT` are all binary, so `a AND NOT b`, a dangling `OR` or a leading `NOT` would not parse. Before the query runs, these rules are applied until none applies: an unmatched `)` is dropped and an unmatched `(` is closed at the end; empty parentheses are dropped; `AND NOT` becomes `NOT`; a `NOT` with no term or group on its left is dropped together with the term or group it applies to (FTS5 cannot search for "everything but `b`", and searching `b` instead would invert the query); any other operator without a term or group on each side is dropped. A query left empty returns no hits. If the result still fails to parse, retry once with every token quoted. Always report the query actually run in `query_used`; when it was repaired or quoted, the result's `hint` says so, whether or not there are hits.
 - **Filters.** `since` and `until` are RFC 3339 timestamps, normalized as in §3.3; an unparsable value is `invalid_argument`. A `session_id` that names no session is `not_found`.
 - **Ranking.** `bm25` with `content` weighted 1.0 and `name` weighted 2.0, ties broken by newer `ts`. Implementations MAY use other ranking and MUST report it in `memory_describe.help`.
 - **Snippets.** Each hit carries a snippet of about 32 tokens around the match, with matches wrapped in `«` `»`.
@@ -394,8 +395,9 @@ When the model calls memory tools:
 2. This repeats until the model returns a response with no memory tool calls, or the budget is exhausted.
 3. The client sees only the final response. If the final response contains client tool calls, they are returned to the client as normal.
 4. If a response mixes memory and client tool calls, the proxy executes the memory calls and re-queries; it does not return a partial set of client calls. The assistant turn it appends carries only the memory calls, since the client calls have no results.
-   Once the budget is exhausted, the calls that hit it get `budget_exhausted` results, and the next upstream request is sent without memory tools, so the model has to answer.
-5. All memory tool calls and results are recorded with `internal: true`.
+   Once the budget is exhausted, the calls that hit it get `budget_exhausted` results, and the next upstream request is sent without memory tools, so the model has to answer. The proxy also withdraws the memory tools after `max_calls + 2` upstream rounds, as a backstop.
+   **Late memory calls.** A memory tool call in a response to a request sent without memory tools is never returned to the client, which did not declare that tool. The first time, each such call gets a `budget_exhausted` result without running, and the proxy re-queries once more, still without memory tools (client calls in that response are dropped, as for any mixed response). If the response after that still has memory calls, they are removed from it; its client calls and text are returned, and if no call is left a `finish_reason` of `"tool_calls"` becomes `"stop"`. This applies only when the memory tools were injected for the request (§8.1.4); otherwise a `memory_*` call is the client's own tool and is returned like any client call.
+5. All memory tool calls and results are recorded with `internal: true`, late calls (rule 4) included; a late call removed from the final response is recorded without a result.
 6. **Usage and memory accounting.** A non-streamed final response's `usage` has `prompt_tokens`, `completion_tokens` and `total_tokens` summed over all upstream rounds of the turn, as for streams (§8.1.7 rule 5); other usage fields come from the last round. When the memory tools were injected, a non-streamed response also carries `X-Sijill-Memory-Calls` (memory calls begun this turn, including any answered `budget_exhausted`) and `X-Sijill-Memory-Result-Tokens` (the result tokens charged to the turn's budget, §6.8). A streamed response does not carry them, because its headers are sent before the tool loop ends.
 
 #### 8.1.7 Streaming
@@ -416,7 +418,7 @@ The rules in detail:
 5. **Usage.** If upstream sent usage, the client gets one usage chunk at the end whose `prompt_tokens`, `completion_tokens` and `total_tokens` are summed over all rounds; other usage fields come from the last round.
 6. **Recording.** The recorded assistant message holds all the `content` the client received across rounds, since that is what the client sends back next turn (§8.1.2). The internal tool-call events of a round carry only the calls, so no text is recorded twice. If the client disconnects mid-stream, the response is not recorded and not added to the chain.
 7. **Errors.** If the first upstream response is not a `200` event stream, it is returned to the client unchanged. If a follow-up upstream request fails once the client stream has started, the proxy sends one event `data: {"error": {"message": ..., "type": "upstream_error"}}` and then `data: [DONE]`.
-8. **Fail open mid-stream.** If a memory tool returns `unavailable` or `internal`, the proxy re-sends the client's original request upstream, without memory tools or L0, and streams its response into the same client stream. Text already sent stays.
+8. **Fail open mid-stream.** If a memory tool returns `unavailable` or `internal`, the proxy re-sends the client's original request upstream, without memory tools or L0, and streams its response into the same client stream. Text already sent stays. Memory calls in that response are removed at once (§8.1.6 rule 4), since nothing can answer them.
 9. **Several choices.** A streaming request with `n` greater than 1 is forwarded unchanged and not recorded.
 
 #### 8.1.8 Security and operations
@@ -606,6 +608,8 @@ telemetry:
   otlp_endpoint: ""
 ```
 
+`projector.summaries.idle_minutes` must be at least 1 when summaries run (`projector.enabled` and `projector.summaries.enabled`). It is not checked otherwise, since nothing reads it.
+
 ---
 
 ## 13. Conformance
@@ -619,7 +623,7 @@ A backend conforms to Sijill 0.1 if it passes the conformance suite, which cover
 | Ordering | `seq` contiguous per session under concurrent appends. |
 | Idempotency | Duplicate `source.ref` returns the original ids with `duplicate: true`. |
 | Truncation | Content over 32 KiB is truncated as specified and the blob is retrievable. |
-| Search | Phrase, OR, NOT and prefix queries; filters; paging; snippets; `query_used` fallback; empty-result hint; internal events excluded by default. |
+| Search | Phrase, OR, NOT and prefix queries; operator and parenthesis repair, with its hint; filters; paging; snippets; empty-result hint; internal events excluded by default. |
 | Read | By ids, window and range; limits; redacted events shown as gaps. |
 | Query safety | Writes, ATTACH, PRAGMA and multiple statements rejected with `forbidden`; reads of base tables rejected with `forbidden`, including through a subquery or a CTE named like a view; recursive CTEs over the views allowed; timeout enforced; row and cell caps applied. |
 | Views | Every view and column in §5 exists with the documented meaning. |

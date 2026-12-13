@@ -66,17 +66,39 @@ func testSearch(t *testing.T, b Backend) {
 		}
 		same(t, `{"query":"\"staging\u0000cluster\""}`, c.deployed)
 	})
-	t.Run("query_used fallback", func(t *testing.T) {
-		m := search(t, `{"query":"release OR"}`)
-		if q := m["query_used"]; q != `"release" "OR"` {
-			t.Errorf("query_used = %v, want the fully quoted fallback", q)
+	t.Run("operators repaired", func(t *testing.T) {
+		// FTS5 operators are binary. A dangling or doubled operator is dropped,
+		// AND NOT is NOT, a NOT with nothing on its left goes with its operand,
+		// and parentheses are balanced; the hint says the query was changed.
+		for _, tt := range []struct {
+			query, used string
+			want        []string
+		}{
+			{"release OR", "release", []string{c.deploy, c.deployed}},
+			{"OR OR release", "release", []string{c.deploy, c.deployed}},
+			{"(cluster", "( cluster )", []string{c.deployed}},
+			{"cluster)", "cluster", []string{c.deployed}},
+			{"prc_v2 AND NOT migration", "prc_v2 NOT migration", []string{c.answer}},
+			{"deprecated OR NOT migration", "deprecated", []string{c.answer}},
+			{"NOT migration", "", nil},
+		} {
+			q, _ := json.Marshal(tt.query)
+			m := search(t, `{"query":`+string(q)+`}`)
+			if q := m["query_used"]; q != tt.used {
+				t.Errorf("%s: query_used = %v, want %q", tt.query, q, tt.used)
+			}
+			got := hitIDs(m)
+			slices.Sort(got)
+			slices.Sort(tt.want)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("%s: hits %v, want %v", tt.query, got, tt.want)
+			}
+			if h, _ := m["hint"].(string); !strings.Contains(h, "query_used is what ran") {
+				t.Errorf("%s: hint %q does not say the query was changed", tt.query, h)
+			}
 		}
-		m = search(t, `{"query":"(cluster"}`)
-		if q := m["query_used"]; q != `"cluster"` {
-			t.Errorf("query_used = %v, want the fully quoted fallback", q)
-		}
-		if ids := hitIDs(m); !slices.Equal(ids, []string{c.deployed}) {
-			t.Errorf("fallback hits = %v", ids)
+		if h := search(t, `{"query":"prc_v2 NOT migration"}`)["hint"]; h != nil {
+			t.Errorf("hint on a query that ran as written: %v", h)
 		}
 	})
 	t.Run("filters", func(t *testing.T) {

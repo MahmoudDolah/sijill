@@ -58,7 +58,7 @@ func TestToolCommands(t *testing.T) {
 		{"search filters", []string{"search", "--db", db, "--session", "fx-deploy", "--kind", "tool_result", "smoke"}, exitOK,
 			[]string{"tool/tool_result bash", "«smoke»"}, ""},
 		{"search no hits", []string{"search", "--db", db, "xylophone"}, exitOK, []string{"no matches", "hint:"}, ""},
-		{"search fallback", []string{"search", "--db", db, "rounding", "OR"}, exitOK, []string{`query: "rounding" "OR"`}, ""},
+		{"search repaired", []string{"search", "--db", db, "rounding", "OR"}, exitOK, []string{"query: rounding\n", "hint: Your query was changed"}, ""},
 		{"search no query", []string{"search", "--db", db}, exitUsage, nil, "missing query"},
 		{"read window", []string{"read", "--db", db, "--session", "fx-deploy", "--before", "1", "--after", "0"}, exitOK,
 			[]string{"session fx-deploy, 5 events", "earlier events", "#4", "smoke: 12 passed", "#5"}, ""},

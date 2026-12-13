@@ -39,14 +39,15 @@ type SearchResult struct {
 	Hits      []Hit
 	Total     int
 	QueryUsed string
+	Rewritten bool // the query's operators were repaired, or it ran fully quoted (SPEC §6.3)
 }
 
 // ErrSearchSyntax means neither the sanitized query nor its fully quoted
 // fallback parsed.
 var ErrSearchSyntax = errors.New("search syntax error")
 
-// Search runs a full-text search (SPEC §6.3): sanitize, and if FTS5 cannot
-// parse the result, retry once with every token quoted.
+// Search runs a full-text search (SPEC §6.3): sanitize and repair, and if
+// FTS5 cannot parse the result, retry once with every token quoted.
 func (s *Store) Search(ctx context.Context, req SearchRequest) (SearchResult, error) {
 	var err error
 	for _, ts := range []*string{&req.Since, &req.Until} {
@@ -63,10 +64,10 @@ func (s *Store) Search(ctx context.Context, req SearchRequest) (SearchResult, er
 		}
 	}
 
-	match := search.Sanitize(req.Query)
+	match, repaired := search.Sanitize(req.Query)
 	res, err := s.searchOnce(ctx, match, req)
 	if isFTSSyntax(err) {
-		match = search.Fallback(req.Query)
+		match, repaired = search.Fallback(req.Query), true
 		res, err = s.searchOnce(ctx, match, req)
 		if isFTSSyntax(err) {
 			return SearchResult{}, fmt.Errorf("%w: %w", ErrSearchSyntax, err)
@@ -75,7 +76,7 @@ func (s *Store) Search(ctx context.Context, req SearchRequest) (SearchResult, er
 	if err != nil {
 		return SearchResult{}, fmt.Errorf("search: %w", err)
 	}
-	res.QueryUsed = match
+	res.QueryUsed, res.Rewritten = match, repaired
 	return res, nil
 }
 

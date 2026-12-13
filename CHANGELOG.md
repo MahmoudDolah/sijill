@@ -2,9 +2,9 @@
 
 Changes to the `sijill` binary. Changes to the specification are in [`spec/CHANGELOG.md`](spec/CHANGELOG.md).
 
-## Unreleased
+## 0.1.0 — 2026-12-12
 
-First release candidate, built for Linux, macOS and Windows (amd64 and arm64) with no cgo.
+First release, built for Linux, macOS and Windows (amd64 and arm64) with no cgo. Archives and `SHA256SUMS` are attached to the GitHub release; the container image is `ghcr.io/mahmouddolah/sijill:0.1.0`.
 
 ### Added
 

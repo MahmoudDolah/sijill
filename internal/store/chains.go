@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 )
 
@@ -53,6 +54,13 @@ func (s *Store) SaveChain(ctx context.Context, sessionID string, from int, hashe
 		return fmt.Errorf("save chain: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }() // no-op after Commit
+	if err := saveChainTx(ctx, tx, sessionID, from, hashes); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func saveChainTx(ctx context.Context, tx *sql.Tx, sessionID string, from int, hashes []string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM proxy_chains WHERE session_id = ? AND pos > ?`, sessionID, from); err != nil {
 		return fmt.Errorf("save chain: %w", err)
 	}
@@ -62,5 +70,5 @@ func (s *Store) SaveChain(ctx context.Context, sessionID string, from int, hashe
 			return fmt.Errorf("save chain: %w", err)
 		}
 	}
-	return tx.Commit()
+	return nil
 }

@@ -9,14 +9,14 @@ An open, model-agnostic memory layer for LLM agents.
 - **Caches, not memories.** An L0 hot cache and L1 scent index speed things up, but are always rebuildable from the log.
 - **Any model.** The first adapter is an OpenAI-compatible proxy that sits in front of llama.cpp, vLLM, Ollama, LM Studio or a hosted API, with no client changes.
 
-Status: specification draft 0.1. Everything in v0.1 except redaction and telemetry export is implemented: the store, the four tools and CLI, the Claude Code importer, the proxy (streaming included), the projector, model-written session summaries, and the eval harness. First results are in [`eval/results/`](eval/results/README.md). The MCP server is planned for v0.2.
+Status: specification draft 0.1. Everything in v0.1 except telemetry export is implemented: the store, the four tools and CLI, redaction, the Claude Code importer, the proxy (streaming included), the projector, model-written session summaries, and the eval harness. First results are in [`eval/results/`](eval/results/README.md). The MCP server is planned for v0.2.
 
 ## Quick start
 
 With an OpenAI-compatible model server already running on `127.0.0.1:8080` (llama.cpp, for example):
 
 ```bash
-make build
+make build          # or unpack a release archive, which needs no Go
 bin/sijill serve    # proxy on 127.0.0.1:8787, forwarding to 127.0.0.1:8080/v1
 ```
 
@@ -27,6 +27,8 @@ Then point your client's base URL at `http://127.0.0.1:8787/v1`. [`docs/local-ll
 | Document | Contents |
 |---|---|
 | [`docs/local-llm.md`](docs/local-llm.md) | Running and configuring Sijill with a local model |
+| [`SKILL.md`](SKILL.md) | The memory commands and views, for shell-based agents (`sijill skill`) |
+| [`CHANGELOG.md`](CHANGELOG.md) | Changes to the binary |
 | [`spec/SPEC.md`](spec/SPEC.md) | The specification |
 | [`spec/schemas/`](spec/schemas) | Event schema, tool contract, reference SQLite schema |
 | [`PLAN.md`](PLAN.md) | Build order and acceptance criteria |

@@ -15,6 +15,7 @@ type Ingester interface {
 	ParseEvents(data []byte) ([]store.Event, error)
 	Append(ctx context.Context, events []store.Event) ([]store.AppendResult, error)
 	Projections(ctx context.Context) ([]store.ProjectionStatus, error)
+	Redact(ctx context.Context, req store.RedactRequest) (store.RedactResult, error)
 }
 
 // AdminHandler serves /sijill/v1/* (SPEC §7.1, §8.1.8). It belongs on its
@@ -56,8 +57,41 @@ func AdminHandler(st Ingester, proxy *Server) http.Handler {
 			adminError(w, http.StatusInternalServerError, "internal", "append failed")
 		}
 	})
+	// Redaction (§11.2): {"target": {...}, "reason": "...", "dry_run": true}.
+	// Never reachable by a model: it is on the admin listener only (I2).
+	mux.HandleFunc("POST /sijill/v1/redact", func(w http.ResponseWriter, r *http.Request) {
+		if st == nil {
+			adminError(w, http.StatusServiceUnavailable, "unavailable", "store unavailable")
+			return
+		}
+		var in struct {
+			Target store.RedactTarget `json:"target"`
+			Reason string             `json:"reason"`
+			DryRun bool               `json:"dry_run"`
+		}
+		dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+		dec.DisallowUnknownFields() // a misspelled selector must not widen or drop a target silently
+		if err := dec.Decode(&in); err != nil {
+			adminError(w, http.StatusBadRequest, "invalid_argument",
+				`body must be {"target": {"event_ids", "session_id", "before", "after"}, "reason", "dry_run"}`)
+			return
+		}
+		res, err := st.Redact(r.Context(), store.RedactRequest{Target: in.Target, Reason: in.Reason, Adapter: "admin-api", DryRun: in.DryRun})
+		switch {
+		case err == nil:
+			writeJSON(w, http.StatusOK, res)
+		case errors.Is(err, store.ErrInvalidArgument):
+			adminError(w, http.StatusBadRequest, "invalid_argument", err.Error())
+		case errors.Is(err, store.ErrNotFound):
+			adminError(w, http.StatusNotFound, "not_found", err.Error())
+		case store.Unavailable(err):
+			adminError(w, http.StatusServiceUnavailable, "unavailable", "store unavailable")
+		default:
+			adminError(w, http.StatusInternalServerError, "internal", "redaction failed")
+		}
+	})
 	mux.HandleFunc("GET /sijill/v1/health", func(w http.ResponseWriter, r *http.Request) {
-		queued, dropped, failed := proxy.Stats()
+		stats := proxy.Stats()
 		projections := []store.ProjectionStatus{}
 		if st != nil {
 			ps, err := st.Projections(r.Context())
@@ -68,8 +102,8 @@ func AdminHandler(st Ingester, proxy *Server) http.Handler {
 			projections = append(projections, ps...)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"store": st != nil, "queued_writes": queued, "dropped_writes": dropped, "failed_writes": failed,
-			"projections": projections,
+			"store": st != nil, "queued_writes": stats.QueuedWrites, "dropped_writes": stats.DroppedWrites,
+			"failed_writes": stats.FailedWrites, "divergences": stats.Divergences, "projections": projections,
 		})
 	})
 	return mux

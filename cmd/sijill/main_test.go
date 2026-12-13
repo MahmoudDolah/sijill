@@ -5,22 +5,9 @@ import (
 	"context"
 	"strings"
 	"testing"
-)
 
-func TestStubsNotImplemented(t *testing.T) {
-	for _, name := range []string{"redact"} {
-		t.Run(name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := run(context.Background(), []string{name}, &stdout, &stderr)
-			if code == exitOK {
-				t.Fatalf("exit code = 0, want non-zero")
-			}
-			if want := "sijill " + name + ": not implemented"; !strings.Contains(stderr.String(), want) {
-				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
-			}
-		})
-	}
-}
+	"github.com/MahmoudDolah/sijill"
+)
 
 func TestUsage(t *testing.T) {
 	tests := []struct {
@@ -33,6 +20,7 @@ func TestUsage(t *testing.T) {
 		{"no args", nil, exitUsage, "", "usage: sijill"},
 		{"help", []string{"help"}, exitOK, "usage: sijill", ""},
 		{"--help", []string{"--help"}, exitOK, "doctor", ""},
+		{"version", []string{"version"}, exitOK, "sijill " + sijill.Version + " (go", ""},
 		{"unknown", []string{"frobnicate"}, exitUsage, "", `unknown command "frobnicate"`},
 	}
 	for _, tt := range tests {
@@ -48,5 +36,15 @@ func TestUsage(t *testing.T) {
 				t.Errorf("stderr = %q, want %q", stderr.String(), tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestSkill(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"skill"}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if stdout.String() != sijill.Skill || !strings.HasPrefix(stdout.String(), "---\nname: sijill-memory") {
+		t.Errorf("sijill skill printed %.80q", stdout.String())
 	}
 }

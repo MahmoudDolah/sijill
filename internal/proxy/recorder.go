@@ -18,10 +18,11 @@ type pendingEvent struct {
 	parentToolCallID string
 }
 
-// job is one unit of recording work, written in queue order.
+// job is one unit of recording work, written in queue order as one
+// transaction: a turn's events and its chain updates (§8.1.3).
 type job struct {
 	events []pendingEvent
-	chain  *chainWrite
+	chains []chainWrite
 	done   chan struct{} // closed once the job is written; set by flush
 }
 
@@ -42,11 +43,13 @@ type recorder struct {
 	done    chan struct{}
 	mu      sync.RWMutex // held for reading while sending on ch, for writing to close it
 	closed  bool
-	callIDs map[string]string // session + "\x00" + tool_call_id -> event id, written by run only
+	// lost is called when a job could not be written, so the in-memory
+	// chains stop claiming its messages and the next request records them.
+	lost func(chains []chainWrite)
 }
 
-func newRecorder(st Store, size int, log *slog.Logger) *recorder {
-	r := &recorder{st: st, log: log, ch: make(chan job, size), done: make(chan struct{}), callIDs: map[string]string{}}
+func newRecorder(st Store, size int, log *slog.Logger, lost func([]chainWrite)) *recorder {
+	r := &recorder{st: st, log: log, ch: make(chan job, size), done: make(chan struct{}), lost: lost}
 	go r.run()
 	return r
 }
@@ -123,53 +126,31 @@ func (r *recorder) run() {
 	}
 }
 
+// write stores one job in one transaction. If it fails, nothing of it is
+// stored, and the job's chains are handed to lost.
 func (r *recorder) write(ctx context.Context, j job) {
-	for _, p := range j.events {
-		ev := p.ev
-		if p.parentToolCallID != "" {
-			r.resolveParent(ctx, &ev, p.parentToolCallID)
-		}
-		// One event per Append: a later event's parent may be an earlier one in the same job.
-		res, err := r.st.Append(ctx, []store.Event{ev})
-		if err != nil {
-			r.failed.Add(1)
-			// Never log content: only what identifies the event.
-			r.log.Error("recording failed", "session", ev.SessionID, "kind", ev.Kind, "err", err)
-			continue
-		}
-		if ev.Kind == "tool_call" {
-			if id := toolCallID(ev); id != "" {
-				if len(r.callIDs) > 100000 { // bound the cache; FindToolCall covers what it forgets
-					clear(r.callIDs)
-				}
-				r.callIDs[ev.SessionID+"\x00"+id] = res[0].EventID
-			}
-		}
+	if len(j.events) == 0 && len(j.chains) == 0 {
+		return
 	}
-	if c := j.chain; c != nil {
-		if err := r.st.SaveChain(ctx, c.session, c.from, c.hashes); err != nil {
-			r.failed.Add(1)
-			r.log.Error("saving session chain failed", "session", c.session, "err", err)
-		}
+	evs := make([]store.LinkedEvent, len(j.events))
+	for i, p := range j.events {
+		evs[i] = store.LinkedEvent{Event: p.ev, ParentToolCallID: p.parentToolCallID}
 	}
-}
-
-func (r *recorder) resolveParent(ctx context.Context, ev *store.Event, callID string) {
-	id, ok := r.callIDs[ev.SessionID+"\x00"+callID]
-	if !ok {
-		var err error
-		id, err = r.st.FindToolCall(ctx, ev.SessionID, callID)
-		if err != nil {
-			if !errors.Is(err, store.ErrNotFound) {
-				r.log.Warn("looking up tool call failed", "session", ev.SessionID, "err", err)
-			}
-			return
-		}
+	updates := make([]store.ChainUpdate, len(j.chains))
+	for i, c := range j.chains {
+		updates[i] = store.ChainUpdate{SessionID: c.session, From: c.from, Hashes: c.hashes}
 	}
-	ev.ParentID = id
-	if ev.Name == "" {
-		if call, err := r.st.GetEvent(ctx, id); err == nil {
-			ev.Name = call.Name
+	if _, err := r.st.Record(ctx, evs, updates); err != nil {
+		r.failed.Add(1)
+		session := ""
+		if len(j.events) > 0 {
+			session = j.events[0].ev.SessionID
+		}
+		// Never log content: only what identifies the write.
+		r.log.Error("recording failed; the turn is recorded again with the next request", "session", session,
+			"events", len(j.events), "err", err)
+		if r.lost != nil {
+			r.lost(j.chains)
 		}
 	}
 }

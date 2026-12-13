@@ -44,8 +44,7 @@ type Proxy struct {
 	InjectL0    bool   `yaml:"inject_l0"`
 	L0MaxTokens int    `yaml:"l0_max_tokens"`
 	Budget      Budget `yaml:"budget"`
-	// QueueSize bounds the async write queue (§8.1.3). Not in the §12
-	// example; an implementation detail with a default.
+	// QueueSize bounds the async write queue, in turns (§8.1.3).
 	QueueSize int `yaml:"queue_size"`
 	// AllowedHosts are names, besides IP addresses and localhost, that
 	// clients may use in the Host header (§8.1.8).
@@ -116,22 +115,36 @@ func Default(home string) Config {
 // $XDG_DATA_HOME/sijill/sijill.db, else ~/.local/share/sijill/sijill.db.
 // serve and every CLI command resolve it here, so they open the same store.
 func Load(path string, required bool, home string, getenv func(string) string) (Config, error) {
+	cfg, _, err := load(path, required, home, getenv)
+	if err != nil {
+		return Config{}, err
+	}
+	return cfg, cfg.validate()
+}
+
+// load is Load without the validation. It also returns the file's bytes,
+// nil when there was no file.
+func load(path string, required bool, home string, getenv func(string) string) (Config, []byte, error) {
 	cfg := Default(home)
 	cfg.Store.Path = ""           // filled below, so an unset path can fall back to XDG_DATA_HOME
 	raw, err := os.ReadFile(path) //nolint:gosec // G304: the config path is the user's choice
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && !required:
+		raw = nil
 	case err != nil:
-		return Config{}, err
+		return Config{}, nil, err
 	default:
 		dec := yaml.NewDecoder(bytes.NewReader(raw))
 		dec.KnownFields(true)
 		if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) { // an empty file decodes to EOF
-			return Config{}, fmt.Errorf("%s: %w", path, err)
+			return Config{}, nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if raw == nil {
+			raw = []byte{} // an empty file was read: not the same as no file
 		}
 	}
 	if err := applyEnv(reflect.ValueOf(&cfg).Elem(), "SIJILL", getenv); err != nil {
-		return Config{}, err
+		return Config{}, nil, err
 	}
 	if cfg.Store.Path == "" {
 		cfg.Store.Path = Default(home).Store.Path
@@ -140,7 +153,7 @@ func Load(path string, required bool, home string, getenv func(string) string) (
 		}
 	}
 	cfg.Store.Path = expandHome(cfg.Store.Path, home)
-	return cfg, cfg.validate()
+	return cfg, raw, nil
 }
 
 // applyEnv walks the struct by its yaml tags and sets any field whose

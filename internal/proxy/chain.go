@@ -3,6 +3,7 @@ package proxy
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"slices"
 	"strings"
 	"sync"
@@ -11,17 +12,34 @@ import (
 )
 
 // normalize is the SPEC §8.1.2 reference normalization: role, text,
-// tool_call_id, and each tool call's id, name and arguments, trimmed and
-// separated by zero bytes.
+// tool_call_id, and each tool call's id, name and canonical arguments,
+// trimmed and separated by zero bytes.
 func normalize(m message) string {
 	parts := []string{m.Role, strings.TrimSpace(text(m.Content)), m.ToolCallID}
 	for _, c := range m.ToolCalls {
-		parts = append(parts, c.ID, c.Function.Name, strings.TrimSpace(c.args()))
+		parts = append(parts, c.ID, c.Function.Name, canonicalArgs(c.args()))
 	}
 	for i := range parts {
 		parts[i] = strings.TrimSpace(parts[i])
 	}
 	return strings.Join(parts, "\x00")
+}
+
+// canonicalArgs re-encodes a tool call's JSON arguments with sorted keys,
+// no insignificant whitespace and numbers as float64, so a client that
+// parses and re-serializes the arguments it got back still matches the
+// chain (§8.1.2). Arguments that are not JSON are only trimmed.
+func canonicalArgs(args string) string {
+	args = strings.TrimSpace(args)
+	var v any
+	if json.Unmarshal([]byte(args), &v) != nil {
+		return args
+	}
+	out, err := json.Marshal(v) // encoding/json writes map keys sorted
+	if err != nil {
+		return args
+	}
+	return string(out)
 }
 
 // chainHashes returns hash_1..hash_n for msgs, continuing from prev ("" for
@@ -58,10 +76,19 @@ type chains struct {
 	mu        sync.Mutex
 	bySession map[string][]string
 	index     map[string]string // hash -> most recently active session with it
+	// pending holds, per session, the turns that claimed its chain and whose
+	// recording is not queued yet, in claim order; see claim and commit.
+	pending map[string][]*slot
+}
+
+// slot is a turn's place in its session's recording order.
+type slot struct {
+	j     job
+	ready bool
 }
 
 func newChains() *chains {
-	return &chains{bySession: map[string][]string{}, index: map[string]string{}}
+	return &chains{bySession: map[string][]string{}, index: map[string]string{}, pending: map[string][]*slot{}}
 }
 
 // load fills the index from persisted chains, oldest session first, so the
@@ -86,12 +113,53 @@ type match struct {
 	known   bool // the session has a chain
 }
 
-// find returns the session a request continues. With a session header the
-// session is fixed and only the matched length is computed; otherwise the
-// longest prefix of at least minLen messages wins.
-func (c *chains) find(hashes []string, header string, minLen int) match {
+// claim finds the session a request continues and, in the same critical
+// section, makes the request's messages that session's chain. fresh is the
+// session to use when nothing matches. Doing both under one lock is what
+// keeps two overlapping requests of one conversation (a client retry,
+// parallel sub-agents) from both recording the same new messages: the
+// second one finds them already claimed (§8.1.3).
+//
+// The returned slot is the turn's place in the session's recording order,
+// which commit uses.
+func (c *chains) claim(hashes []string, header string, minLen int, fresh string) (match, *slot) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	m := c.find(hashes, header, minLen)
+	if m.session == "" {
+		m.session = fresh
+	}
+	c.set(m.session, m.matched, hashes[m.matched:])
+	sl := &slot{}
+	c.pending[m.session] = append(c.pending[m.session], sl)
+	return m, sl
+}
+
+// commit hands over a finished turn's recording and queues, in claim
+// order, every turn of the session that is ready. A turn that finishes
+// before an earlier overlapping turn of its session waits for it, so the
+// log keeps the order in which the turns claimed the chain (its question
+// before any answer to it). Nothing blocks: the earlier turn queues both.
+func (c *chains) commit(session string, sl *slot, j job, queue func(job)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sl.j, sl.ready = j, true
+	q := c.pending[session]
+	for len(q) > 0 && q[0].ready {
+		queue(q[0].j)
+		q = q[1:]
+	}
+	if len(q) == 0 {
+		delete(c.pending, session) // keep the map to sessions with turns in flight
+	} else {
+		c.pending[session] = q
+	}
+}
+
+// find returns the session a request continues. With a session header the
+// session is fixed and only the matched length is computed; otherwise the
+// longest prefix of at least minLen messages wins. The caller holds c.mu.
+func (c *chains) find(hashes []string, header string, minLen int) match {
 	if header != "" {
 		stored, ok := c.bySession[header]
 		m := match{session: header, stored: len(stored), known: ok}
@@ -113,11 +181,9 @@ func (c *chains) find(hashes []string, header string, minLen int) match {
 	return match{}
 }
 
-// set replaces a session's chain from position from onward and returns the
-// hashes to persist.
+// set replaces a session's chain from position from onward. The caller
+// holds c.mu.
 func (c *chains) set(session string, from int, hashes []string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	prev := c.bySession[session]
 	if from > len(prev) {
 		from = len(prev)
@@ -129,13 +195,36 @@ func (c *chains) set(session string, from int, hashes []string) {
 	}
 }
 
-// tail returns the last hash of a session's chain, or "".
-func (c *chains) tail(session string) (string, int) {
+// extend makes base followed by next the session's chain, where base is
+// the chain of the request a response answers. It returns the position
+// the chain changed from and the hashes from there on, to persist.
+// Usually the stored chain still starts with base and only next is new;
+// if an overlapping request replaced it meanwhile, the response's
+// conversation, being the latest to finish, becomes the chain.
+func (c *chains) extend(session string, base, next []string) (int, []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	h := c.bySession[session]
-	if len(h) == 0 {
-		return "", 0
+	stored := c.bySession[session]
+	p := 0
+	for p < len(stored) && p < len(base) && stored[p] == base[p] {
+		p++
 	}
-	return h[len(h)-1], len(h)
+	full := append(slices.Clone(base), next...)
+	c.set(session, p, full[p:])
+	return p, full[p:]
+}
+
+// forget undoes chain claims whose recording failed: each session's chain
+// is cut back to where the failed write started, so the next request
+// matches less and records those messages again. A later turn of the same
+// session that was written may then be recorded twice; that is the price
+// of never losing one.
+func (c *chains) forget(writes []chainWrite) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, w := range writes {
+		if h := c.bySession[w.session]; len(h) > w.from {
+			c.bySession[w.session] = h[:w.from] // the index may still name the session for cut hashes; find checks bySession
+		}
+	}
 }

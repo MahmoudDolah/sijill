@@ -12,14 +12,6 @@ const Adapter = "proxy"
 
 func tsString(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
-func toolCallID(ev store.Event) string {
-	var p struct {
-		ToolCallID string `json:"tool_call_id"`
-	}
-	_ = json.Unmarshal(ev.Payload, &p)
-	return p.ToolCallID
-}
-
 func strPtr(s string) *string {
 	if s == "" {
 		return nil

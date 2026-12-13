@@ -19,8 +19,13 @@ import (
 
 // Appender is the store method the importer needs.
 type Appender interface {
-	Append(ctx context.Context, events []store.Event) ([]store.AppendResult, error)
+	AppendLinked(ctx context.Context, events []store.LinkedEvent) ([]store.AppendResult, error)
 }
+
+// batchRecords is how many transcript records the importer writes per
+// transaction. One transaction per record made an import of a large
+// history spend most of its time committing (review M4).
+const batchRecords = 500
 
 // Options configures an import.
 type Options struct {
@@ -63,6 +68,8 @@ type Importer struct {
 	opts     Options
 	mapper   *mapper
 	callIDs  map[string]string // tool_use id -> tool_call event id, for parent_id
+	batch    []batched         // mapped records not written yet
+	queued   map[string]string // tool_use id -> session, for calls in batch
 	sessions map[string]bool
 	warned   map[string]bool // warnings already given, so each kind is reported once
 	report   Report
@@ -75,7 +82,7 @@ func New(st Appender, opts Options) *Importer {
 	}
 	return &Importer{
 		store: st, opts: opts, mapper: newMapper(), callIDs: map[string]string{}, sessions: map[string]bool{},
-		warned: map[string]bool{},
+		queued: map[string]string{}, warned: map[string]bool{},
 		report: Report{Events: map[string]int{}, Skipped: map[string]int{}, Warnings: []string{}, DryRun: opts.DryRun},
 	}
 }
@@ -140,7 +147,7 @@ func (im *Importer) importFile(ctx context.Context, path string) error {
 			}
 		}
 		if errors.Is(err, io.EOF) {
-			return nil
+			return im.flush(ctx) // each file ends its batch, so an error names the file it came from
 		}
 		if err != nil {
 			return err
@@ -171,13 +178,6 @@ func (im *Importer) importLine(ctx context.Context, path string, lineNo int, lin
 		return nil
 	}
 
-	evs := make([]store.Event, len(res.events))
-	for i, p := range res.events {
-		evs[i] = p.Event
-		if p.ParentToolUseID != "" {
-			evs[i].ParentID = im.callIDs[p.ParentToolUseID] // empty when the call was never seen
-		}
-	}
 	if im.opts.DryRun {
 		im.count(res.events)
 		for _, p := range res.events {
@@ -188,30 +188,134 @@ func (im *Importer) importLine(ctx context.Context, path string, lineNo int, lin
 		return nil
 	}
 
-	results, err := im.store.Append(ctx, evs)
-	if errors.Is(err, store.ErrInvalidArgument) {
-		im.report.Invalid++
-		im.report.warn(im.opts.Logger, fmt.Sprintf("%s:%d: record %s rejected: %v", filepath.Base(path), lineNo, rec.UUID, err))
-		if res.events[0].Event.Kind == "session_start" {
-			im.mapper.started[res.events[0].Event.SessionID] = false // let the next record carry it
+	// A result whose call waits in the batch under another session cannot
+	// be resolved inside the transaction (that lookup is per session):
+	// write the batch first, so the call has an id.
+	for _, p := range res.events {
+		if sid, ok := im.queued[p.ParentToolUseID]; ok && p.ParentToolUseID != "" && sid != p.Event.SessionID {
+			if err := im.flush(ctx); err != nil {
+				return err
+			}
+			break
 		}
+	}
+	im.batch = append(im.batch, batched{path: path, lineNo: lineNo, rec: rec, events: res.events})
+	for _, p := range res.events {
+		if p.ToolUseID != "" {
+			im.queued[p.ToolUseID] = p.Event.SessionID
+		}
+	}
+	if len(im.batch) >= batchRecords {
+		return im.flush(ctx)
+	}
+	return nil
+}
+
+// batched is one mapped record waiting to be written.
+type batched struct {
+	path   string
+	lineNo int
+	rec    record
+	events []pending
+}
+
+// flush writes the batched records in one transaction. If the store
+// rejects any event, nothing of the batch is written, and the records are
+// written one by one instead, so only the invalid ones are skipped.
+func (im *Importer) flush(ctx context.Context) error {
+	if len(im.batch) == 0 {
 		return nil
+	}
+	batch := im.batch
+	im.batch = nil
+	clear(im.queued)
+	results, err := im.store.AppendLinked(ctx, im.linked(batch))
+	if errors.Is(err, store.ErrInvalidArgument) {
+		return im.writeEach(ctx, batch)
 	}
 	if err != nil {
 		return err
 	}
-	im.count(res.events)
-	for i, ar := range results {
-		if ar.Duplicate {
-			im.report.Duplicates++
-		} else {
-			im.report.Written++
+	im.done(batch, results)
+	return nil
+}
+
+// writeEach writes records one transaction each and skips invalid ones.
+// When an invalid record carried its session's session_start, the
+// session's next record gets one built from that record instead, as the
+// mapper would have done.
+func (im *Importer) writeEach(ctx context.Context, batch []batched) error {
+	unstarted := map[string]bool{} // sessions whose session_start was in a rejected record
+	for _, b := range batch {
+		sid := b.events[0].Event.SessionID
+		if unstarted[sid] && b.events[0].Event.Kind != "session_start" {
+			b.events = append([]pending{sessionStart(b.rec, sid)}, b.events...)
 		}
-		if id := res.events[i].ToolUseID; id != "" {
-			im.callIDs[id] = ar.EventID // the original id on a re-import, so parents still resolve
+		delete(unstarted, sid)
+		results, err := im.store.AppendLinked(ctx, im.linked([]batched{b}))
+		if errors.Is(err, store.ErrInvalidArgument) {
+			im.report.Invalid++
+			im.report.warn(im.opts.Logger, fmt.Sprintf("%s:%d: record %s rejected: %v", filepath.Base(b.path), b.lineNo, b.rec.UUID, err))
+			if b.events[0].Event.Kind == "session_start" {
+				unstarted[sid] = true
+			}
+			continue
 		}
+		if err != nil {
+			return err
+		}
+		im.done([]batched{b}, results)
+	}
+	for sid := range unstarted {
+		im.mapper.started[sid] = false // no later record in the batch took it: let the next one carry it
 	}
 	return nil
+}
+
+// linked turns batched records into store events. A result's parent is
+// the id of its call when that is already written; when the call is in
+// the same batch, the store resolves it in the transaction.
+func (im *Importer) linked(batch []batched) []store.LinkedEvent {
+	var out []store.LinkedEvent
+	inBatch := map[string]bool{}
+	for _, b := range batch {
+		for _, p := range b.events {
+			ev := store.LinkedEvent{Event: p.Event}
+			if id := p.ParentToolUseID; id != "" {
+				if callID, ok := im.callIDs[id]; ok {
+					ev.ParentID = callID
+				} else if inBatch[id] {
+					ev.ParentToolCallID = id
+				} // else the call was never seen: no parent
+			}
+			if p.ToolUseID != "" {
+				inBatch[p.ToolUseID] = true
+			}
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// done counts written records and remembers their calls' event ids.
+// results are in the order of the batch's events.
+func (im *Importer) done(batch []batched, results []store.AppendResult) {
+	i := 0
+	for _, b := range batch {
+		im.count(b.events)
+		for _, p := range b.events {
+			ar := results[i]
+			i++
+			if ar.Duplicate {
+				im.report.Duplicates++
+			} else {
+				im.report.Written++
+			}
+			if p.ToolUseID != "" {
+				im.callIDs[p.ToolUseID] = ar.EventID // the original id on a re-import, so parents still resolve
+			}
+		}
+	}
 }
 
 func (im *Importer) count(evs []pending) {

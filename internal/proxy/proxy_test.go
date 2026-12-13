@@ -358,6 +358,9 @@ func TestDivergence(t *testing.T) {
 	if payload != `{"dropped_count":2,"kept_prefix_len":3}` {
 		t.Errorf("marker payload %s", payload)
 	}
+	if n := e.srv.Stats().Divergences; n != 1 {
+		t.Errorf("divergences = %d, want 1", n)
+	}
 }
 
 func TestSessionHeaderAndNewConversations(t *testing.T) {
@@ -397,6 +400,42 @@ func TestClientToolResultsLinked(t *testing.T) {
 	}
 	if evs[3].parent != evs[2].id || evs[3].name != "get_weather" || evs[3].content != "-3C" {
 		t.Errorf("tool result %+v, call id %s", evs[3], evs[2].id)
+	}
+}
+
+// A client that parses the tool arguments it got and re-serializes them
+// (other key order, spacing, number form) still continues its session
+// without a divergence (§8.1.2). Before, every turn of such a client
+// replayed its history, so the log grew quadratically (review M2).
+func TestReencodedToolArguments(t *testing.T) {
+	e := newEnv(t, defaultOpts())
+	weather := `{"type":"function","function":{"name":"get_weather","parameters":{"type":"object"}}}`
+	e.up.push(calls(t, call{"c1", "get_weather", `{"city":"Oslo","days":2.0}`}), answer(t, "Cold."))
+	e.chat(`{"model":"m","tools":[` + weather + `],"messages":[` + user1 + `]}`)
+	reencoded := `{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"get_weather","arguments":"{ \"days\": 2, \"city\": \"Oslo\" }"}}]}`
+	e.chat(`{"model":"m","tools":[` + weather + `],"messages":[` + user1 + `,` + reencoded + `,{"role":"tool","tool_call_id":"c1","content":"-3C"}]}`)
+	if got := kinds(e.events()); got != "harness/session_start user/message assistant/tool_call tool/tool_result assistant/message" {
+		t.Errorf("events: %s", got)
+	}
+	if n := e.srv.Stats().Divergences; n != 0 {
+		t.Errorf("divergences = %d, want 0", n)
+	}
+}
+
+func TestCanonicalArgs(t *testing.T) {
+	tests := []struct{ a, b string }{
+		{`{"a":1,"b":"x"}`, ` { "b" : "x", "a" : 1.0 } `},
+		{`{"q":"caf\u00e9"}`, `{"q":"café"}`},
+		{`[1, {"z":null,"y":true}]`, `[1,{"y":true,"z":null}]`},
+		{`not json `, `not json`},
+	}
+	for _, tt := range tests {
+		if ca, cb := canonicalArgs(tt.a), canonicalArgs(tt.b); ca != cb {
+			t.Errorf("canonicalArgs(%q) = %q, canonicalArgs(%q) = %q; want equal", tt.a, ca, tt.b, cb)
+		}
+	}
+	if canonicalArgs(`{"a":1}`) == canonicalArgs(`{"a":2}`) {
+		t.Error("different arguments canonicalize alike")
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/MahmoudDolah/sijill/internal/store"
@@ -33,10 +34,9 @@ type Store interface {
 	Append(ctx context.Context, events []store.Event) ([]store.AppendResult, error)
 	GetEvent(ctx context.Context, eventID string) (store.Event, error)
 	GetSession(ctx context.Context, sessionID string) (store.SessionRef, error)
-	FindToolCall(ctx context.Context, sessionID, toolCallID string) (string, error)
 	Facts(ctx context.Context, n int) ([]store.Fact, error)
 	LoadChains(ctx context.Context) ([]store.Chain, error)
-	SaveChain(ctx context.Context, sessionID string, from int, hashes []string) error
+	Record(ctx context.Context, events []store.LinkedEvent, chains []store.ChainUpdate) ([]store.AppendResult, error)
 }
 
 // Tools runs memory tools; *tools.Tools implements it.
@@ -69,6 +69,7 @@ type Server struct {
 	toolDefs []json.RawMessage
 	chains   *chains
 	rec      *recorder
+	diverged atomic.Int64 // requests whose history diverged from their session's chain (§8.1.3)
 	log      *slog.Logger
 	pass     *httputil.ReverseProxy
 }
@@ -114,7 +115,7 @@ func New(ctx context.Context, st Store, tl Tools, opts Options) (*Server, error)
 		opts.Logger.Error("loading session chains failed; sessions start fresh", "err", err)
 	}
 	s.chains.load(persisted)
-	s.rec = newRecorder(st, opts.QueueSize, opts.Logger)
+	s.rec = newRecorder(st, opts.QueueSize, opts.Logger, s.chains.forget)
 	return s, nil
 }
 
@@ -134,12 +135,22 @@ func (s *Server) Flush(ctx context.Context) error {
 	return s.rec.flush(ctx)
 }
 
-// Stats reports recording counters for the admin API.
-func (s *Server) Stats() (queued, dropped, failed int64) {
-	if s.rec == nil {
-		return 0, 0, 0
+// Stats are the proxy's recording counters, reported by the admin API's
+// health endpoint (§8.1.8).
+type Stats struct {
+	QueuedWrites  int64 `json:"queued_writes"`
+	DroppedWrites int64 `json:"dropped_writes"`
+	FailedWrites  int64 `json:"failed_writes"`
+	Divergences   int64 `json:"divergences"`
+}
+
+// Stats reports the recording counters.
+func (s *Server) Stats() Stats {
+	st := Stats{Divergences: s.diverged.Load()}
+	if s.rec != nil {
+		st.QueuedWrites, st.DroppedWrites, st.FailedWrites = int64(len(s.rec.ch)), s.rec.dropped.Load(), s.rec.failed.Load()
 	}
-	return int64(len(s.rec.ch)), s.rec.dropped.Load(), s.rec.failed.Load()
+	return st
 }
 
 // upstreamURL maps /v1/<rest> on the proxy to <upstream>/<rest>.

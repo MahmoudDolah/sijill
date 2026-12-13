@@ -34,15 +34,43 @@ type row struct {
 // source.ref already exists, in the store or earlier in the batch, are not
 // written again; their result carries the original ids and Duplicate=true.
 func (s *Store) Append(ctx context.Context, events []Event) ([]AppendResult, error) {
+	linked := make([]LinkedEvent, len(events))
+	for i := range events {
+		linked[i] = LinkedEvent{Event: events[i]}
+	}
+	return s.write(ctx, linked, nil)
+}
+
+// LinkedEvent is an event plus the tool_call_id of the call it answers.
+// When ParentID is empty, the write resolves that id to the call's
+// event_id, looking first at calls earlier in the same batch, then at the
+// store (the latest tool_call of the session with that tool_call_id).
+type LinkedEvent struct {
+	Event
+	ParentToolCallID string
+}
+
+// AppendLinked is Append for a batch whose tool results may answer calls
+// in the same batch, which have no event id yet: their parents are
+// resolved inside the transaction. Importers use it to write many records
+// per transaction.
+func (s *Store) AppendLinked(ctx context.Context, events []LinkedEvent) ([]AppendResult, error) {
+	return s.write(ctx, events, nil)
+}
+
+// write is Append, AppendLinked and Record: it validates every event, then
+// in one transaction resolves parents, skips source.ref duplicates, inserts
+// the rest and applies the chain updates.
+func (s *Store) write(ctx context.Context, events []LinkedEvent, chains []ChainUpdate) ([]AppendResult, error) {
 	rows := make([]row, len(events))
 	for i := range events {
-		r, err := s.prepare(events[i])
+		r, err := s.prepare(events[i].Event)
 		if err != nil {
 			return nil, &ValidationError{Index: i, Err: err}
 		}
 		rows[i] = r
 	}
-	if len(rows) == 0 {
+	if len(rows) == 0 && len(chains) == 0 {
 		return nil, nil
 	}
 
@@ -50,41 +78,73 @@ func (s *Store) Append(ctx context.Context, events []Event) ([]AppendResult, err
 	if err != nil {
 		return nil, fmt.Errorf("append: begin: %w", err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
 
-	results := make([]AppendResult, len(rows))
+	type call struct{ eventID, name string }
+	calls := map[string]call{}            // session + "\x00" + tool_call_id -> a call earlier in this batch
 	seen := make(map[string]AppendResult) // source.ref -> result, for duplicates inside the batch
+	results := make([]AppendResult, len(rows))
 	for i := range rows {
 		r := &rows[i]
-		if r.ref != "" {
-			if prev, ok := seen[r.ref]; ok {
-				prev.Duplicate = true
-				results[i] = prev
-				continue
+		if id := events[i].ParentToolCallID; id != "" && r.parentID == "" {
+			c, ok := calls[r.sessionID+"\x00"+id]
+			if !ok {
+				if c.eventID, c.name, err = findToolCallTx(ctx, tx, r.sessionID, id); err != nil {
+					return nil, err
+				}
 			}
-			prev, found, err := existingByRef(ctx, tx, r.ref)
-			if err != nil {
-				return nil, err
-			}
-			if found {
-				results[i] = prev
-				seen[r.ref] = prev
-				continue
+			r.parentID = c.eventID // "" when the call was never written
+			if r.name == "" {
+				r.name = c.name
 			}
 		}
-		res, err := s.insert(ctx, tx, r)
+		res, err := s.writeRow(ctx, tx, r, seen)
 		if err != nil {
 			return nil, fmt.Errorf("append event %d: %w", i, err)
 		}
 		results[i] = res
-		if r.ref != "" {
-			seen[r.ref] = res
+		if r.kind == "tool_call" {
+			if id := payloadToolCallID(events[i].Payload); id != "" {
+				calls[r.sessionID+"\x00"+id] = call{res.EventID, r.name} // a duplicate maps to the original
+			}
+		}
+	}
+	for _, c := range chains {
+		if err := saveChainTx(ctx, tx, c.SessionID, c.From, c.Hashes); err != nil {
+			return nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("append: commit: %w", err)
 	}
 	return results, nil
+}
+
+// writeRow inserts one row unless its source.ref is already stored or
+// earlier in the batch (seen), in which case it returns the original.
+func (s *Store) writeRow(ctx context.Context, tx *sql.Tx, r *row, seen map[string]AppendResult) (AppendResult, error) {
+	if r.ref != "" {
+		if prev, ok := seen[r.ref]; ok {
+			prev.Duplicate = true
+			return prev, nil
+		}
+		prev, found, err := existingByRef(ctx, tx, r.ref)
+		if err != nil {
+			return AppendResult{}, err
+		}
+		if found {
+			seen[r.ref] = prev
+			return prev, nil
+		}
+	}
+	res, err := s.insert(ctx, tx, r)
+	if err != nil {
+		return AppendResult{}, err
+	}
+	if r.ref != "" {
+		seen[r.ref] = res
+	}
+	return res, nil
 }
 
 // prepare turns an ingested event into a row. ev is a copy (passed by value),

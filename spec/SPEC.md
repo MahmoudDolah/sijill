@@ -157,7 +157,7 @@ The normative requirements are behavioral (§4.1). The reference DDL is `schemas
 - **S3.** Append MUST be atomic: event row, FTS row, blob (if any) and deterministic projections (§9.2) commit in one transaction.
 - **S4.** The store MUST record its schema version and run forward-only migrations. `schemas/sqlite.sql` is always the full current reference schema; a store created by an earlier version reaches it through migrations, never by re-running the file.
 - **S5.** The store MUST verify at startup that FTS5 and JSON functions are available and refuse to start otherwise. The reference store also requires SQLite 3.43 or later, for FTS5's `secure-delete` option (§11.2).
-- **S6.** SQLite stores SHOULD run with `journal_mode=WAL`, `foreign_keys=ON`, `secure_delete=ON` (so redacted content is overwritten on disk, §11.2) and a busy timeout of at least 5 s.
+- **S6.** SQLite stores SHOULD run with `journal_mode=WAL`, `foreign_keys=ON`, `secure_delete=ON` (so redacted content is overwritten on disk, §11.2) and a busy timeout of at least 5 s. `synchronous=NORMAL` is allowed in WAL mode (the reference uses it): a power cut can lose the last commits but cannot corrupt the store.
 
 ### 4.2 Tables (reference)
 
@@ -325,6 +325,18 @@ Content-Type: application/json
 
 Store-assigned fields (`event_id`, `seq`, `ingested_at`, `content_truncated`, `blob_sha256`, `redacted`, `schema_version`) MUST be ignored if supplied.
 
+The admin listener also serves redaction (§11.2), which is not an append and never reachable by a model:
+
+```
+POST /sijill/v1/redact
+Content-Type: application/json
+
+{"target": {"event_ids": [...], "session_id": "...", "before": "<ts>", "after": "<ts>"}, "reason": "...", "dry_run": false}
+→ 200 {"redaction_event_id", "event_ids": [...], "session_ids": [...], "dry_run": bool}
+```
+
+Unknown body fields are `invalid_argument` (a misspelled selector must not change the target); an unknown event or session is `not_found` (404).
+
 ### 7.2 Validation
 
 Events MUST validate against `schemas/event.schema.json`. Store-assigned fields are removed before validation, so a supplied value is ignored rather than rejected (§7.1). Events of kind `redaction` are rejected with `invalid_argument`: only the redaction operation (§11.2) writes them. A batch is all-or-nothing. JSON Schema 2020-12 treats `format` as an annotation by default, so implementations MUST either enable format assertion or parse `ts` explicitly; an unparseable `ts` is `invalid_argument`.
@@ -367,7 +379,7 @@ In order of precedence:
 
 Session hash chains MUST be persisted (they are rebuildable from the log) so sessions survive restarts.
 
-Normalization (reference): a message hashes as its `role`, its text (a string `content`, or the `text` parts of an array joined by newlines, other parts as their compact JSON), its `tool_call_id`, and each tool call's `id`, `name` and `arguments` string, each trimmed and separated by a zero byte. Hashes cover the messages as the client sent them, before any injection (§8.1.4, §8.1.5). After a response, the returned assistant message is added to the chain, so the client's next request matches it. When several sessions share the longest matching prefix, the most recently active one wins.
+Normalization (reference): a message hashes as its `role`, its text (a string `content`, or the `text` parts of an array joined by newlines, other parts as their compact JSON), its `tool_call_id`, and each tool call's `id`, `name` and canonical arguments, each trimmed and separated by a zero byte. Canonical arguments are the `arguments` JSON parsed and re-encoded with sorted object keys, no insignificant whitespace, and numbers as IEEE 754 doubles, so a client that parses the arguments it received and serializes them again still matches; arguments that are not valid JSON are used as sent, trimmed. Hashes cover the messages as the client sent them, before any injection (§8.1.4, §8.1.5). After a response, the returned assistant message is added to the chain, so the client's next request matches it. When several sessions share the longest matching prefix, the most recently active one wins.
 
 #### 8.1.3 Recording
 
@@ -378,6 +390,8 @@ Normalization (reference): a message hashes as its `role`, its text (a string `c
 - **Turn isolation.** A turn is one chat request, from its arrival until the proxy has answered it or given up (upstream error, fail open, client gone). Memory tools run during a turn MUST NOT see any event recorded from that turn: the request's messages (including its system prompt and any replayed history), the turn's internal memory calls and results (§8.1.6), and its response. Nor may anything derived from them (store stats in `memory_describe`, `v_sessions` counts and titles, L0 facts, entities). Everything in the request is already in the model's context, so hiding it loses nothing; returning it makes the model quote the question back as if it were a memory, and makes the question the newest event in date-range queries. Events of earlier turns, including earlier turns of the same session, stay visible. The proxy meets this by holding the turn's events and queueing them only when the turn ends, in order (request, internal calls and results, response), whatever way it ends, so the request is always recorded. Recorded `ts` values are unchanged: request messages still carry the time the request was received.
 - A client's own tool results arrive in the next request and are recorded as `tool_result` events linked by `tool_call_id`.
 - Recording MUST NOT delay forwarding of the upstream response to the client by more than the time to enqueue the write. Writes happen asynchronously through a bounded queue; if the queue is full the proxy drops the write, logs an error, and increments a counter. It never blocks the client.
+- **Overlapping requests.** Two requests of one conversation can be in flight at once (a client retry after a timeout, parallel sub-agents that share a prefix). Finding the matching session and claiming the request's messages in the session chain MUST be one atomic step, so the second request finds the first one's new messages already claimed and records only what is new to it. A response is chained after the messages of the request it answers, not after whatever the chain ends with when it arrives; if an overlapping request replaced the chain meanwhile, the conversation whose response arrived last becomes the chain. A session's turns are written in the order they claimed the chain, so a question is never logged after an answer to it: a turn that finishes first waits (without delaying its client) for the earlier turn's write.
+- **One turn, one write.** A turn's events and its session chain update (§8.1.2) are written in one transaction, so either all of them are stored or none. If the write fails, the proxy also takes the turn's messages back out of its in-memory chain, so the client's next request matches less and records them then. The health counters (§8.1.8) count turns: `dropped_writes` and `failed_writes` are turns not recorded at that point.
 
 #### 8.1.4 Tool injection
 
@@ -434,7 +448,7 @@ The rules in detail:
 - Secret scrubbing (§11.1) runs before any write.
 - **Fail open (I4).** If the store is unavailable, or a memory tool fails with `unavailable` or `internal`, the proxy forwards the request without memory tools and L0, and the user's request still completes.
 - Upstream errors are returned to the client unchanged.
-- `GET /sijill/v1/health` (admin listener) returns `store` (whether memory is available), the recording queue counters `queued_writes`, `dropped_writes` and `failed_writes`, and `projections`: one object per projection with `name`, `version`, `status`, `generation`, `watermark` and `lag` (log positions not yet processed). A client that has just ingested events knows a projection has caught up when its `lag` is 0. `projections` is empty when the store is unavailable.
+- `GET /sijill/v1/health` (admin listener) returns `store` (whether memory is available), the recording queue counters `queued_writes`, `dropped_writes` and `failed_writes`, `divergences` (requests whose history diverged from their session's chain since start, §8.1.3; one that climbs with every turn means a client rewrites its history and the log grows with each replay), and `projections`: one object per projection with `name`, `version`, `status`, `generation`, `watermark` and `lag` (log positions not yet processed). A client that has just ingested events knows a projection has caught up when its `lag` is 0. `projections` is empty when the store is unavailable.
 
 ### 8.2 MCP server (planned, v0.2)
 
@@ -449,11 +463,14 @@ Exposes the four tools over MCP (stdio and Streamable HTTP), targeting the curre
 | `sijill serve` | Run the proxy (and admin API). |
 | `sijill describe` / `search` / `read` / `query` | The four tools, JSON in and out (`--json`) or human-readable. |
 | `sijill import claude-code [path]` | Import transcripts. |
-| `sijill redact --event <id> \| --session <id> \| --before <ts>` | Redaction (§11.2). Never exposed as a model tool. |
+| `sijill redact --event <id> \| --session <id> \| --before <ts> \| --after <ts> [--dry-run] [--yes] [--vacuum]` | Redaction (§11.2). Lists the targets and asks for confirmation before writing unless `--yes`; `--dry-run` only lists them; `--vacuum` compacts the file afterwards (alone, it only compacts). Never exposed as a model tool. |
 | `sijill project [--rebuild <projection>]` | Run the projector once, or force a full rebuild. |
 | `sijill doctor` | Check FTS5/JSON support, schema version, integrity, projection status. |
+| `sijill config check` | Print the effective configuration with each value's source, and what is wrong with it (§12). |
+| `sijill skill` | Print `SKILL.md`. |
+| `sijill version` | Print the release version. |
 
-A `SKILL.md` describing the views and commands SHOULD ship with the binary for shell-based agents.
+A `SKILL.md` describing the views and commands SHOULD ship with the binary for shell-based agents. The reference embeds it (`sijill skill` prints it) and puts it in every release archive; it is written as an agent skill (YAML front matter with `name` and `description`), and a test checks that it names every view in §5.
 
 ---
 
@@ -552,6 +569,8 @@ No one, in normal operation: the projector runs in the background inside `sijill
 
 ## 10. Telemetry
 
+*Not implemented in the 0.1 reference.* It accepts `telemetry.otlp_endpoint` and warns at startup that the key is ignored. The health endpoint (§8.1.8) carries the recording and projection counters meanwhile.
+
 - The binary SHOULD export OpenTelemetry traces and metrics over OTLP when configured.
 - Tool executions are spans named `execute_tool {tool name}` with GenAI attributes (Appendix A). Proxy upstream calls are spans named `chat {model}`.
 - Metrics: memory tool calls per turn, tool latency, result bytes, budget exhaustion count, dropped writes, projection lag (events behind watermark).
@@ -570,11 +589,11 @@ No one, in normal operation: the projector runs in the background inside `sijill
 
 ### 11.2 Redaction
 
-- Redaction targets events by id, by session, or by time range, via CLI or admin API only.
+- Redaction targets events by id, by session, or by time range (`ts < before`, `ts >= after`), via CLI or admin API only (§7.1, §8.3). Given selectors combine with AND. A dry run reports the target events and their sessions and changes nothing; the CLI always does one and asks before redacting.
 - It appends a `redaction` event (actor `harness`) to the reserved session `sijill:admin`, so redaction never changes the shape of the sessions it targets. Events of kind `redaction` and events already redacted are never targets.
 - In the same transaction, for each target event it sets `redacted=1` and clears `content`, `payload`, `attrs` and `blob_sha256` (the only UPDATE the storage layer allows), deletes its FTS entry so that its tokens leave the index's stored data (not only its search results; the reference uses FTS5's `secure-delete` option), deletes its blob (if no other event references the blob), recomputes values copied from it into the `sessions` projection (`project`, from the remaining `session_start` events), deletes cached model outputs that used it (`llm_cache_sources`), and invalidates derived rows via `provenance` (§9.5): rows that can be recomputed are marked stale with their derived values cleared until the projector recomputes them, and entity rows pointing at the event are deleted.
-- The `redaction` event itself records only targets and reason, never the redacted content.
-- With `secure_delete=ON`, SQLite overwrites the freed content on disk. After the transaction the store checkpoints its write-ahead log (reference: `PRAGMA wal_checkpoint(TRUNCATE)`), so old pages do not linger in the WAL file. Operators SHOULD run `VACUUM` after large redactions.
+- The `redaction` event itself records only targets, the count and the reason, never the redacted content. The reason is free text and is scrubbed (§11.1) like any write.
+- With `secure_delete=ON`, SQLite overwrites the freed content on disk. After the transaction the store checkpoints its write-ahead log (reference: `PRAGMA wal_checkpoint(TRUNCATE)`), so old pages do not linger in the WAL file. Operators SHOULD run `VACUUM` after large redactions (`sijill redact --vacuum`). Copies and backups of the store are not reached (§11.3); the CLI says so after each redaction.
 - Event ids, sessions, `seq`, `ts`, `actor` and `kind` remain, so the log's shape is preserved and the model can see that something was removed.
 
 ### 11.3 Backups and crypto-shredding *(informative)*
@@ -617,6 +636,8 @@ scrub:
 telemetry:
   otlp_endpoint: ""
 ```
+
+A key the file does not know is an error, so a typo fails instead of falling back to a default. A `SIJILL_*` variable that names no key is ignored; the reference warns about each one at startup. `sijill config check` prints every key's effective value and its source (default, file or environment; `admin.token` only as set or not), and exits non-zero on an invalid value, an unknown key or an unknown `SIJILL_*` variable. A test keeps this example in step with the keys the code reads.
 
 `projector.summaries.idle_minutes` must be at least 1 when summaries run (`projector.enabled` and `projector.summaries.enabled`). It is not checked otherwise, since nothing reads it.
 

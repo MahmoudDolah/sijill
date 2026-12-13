@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -26,13 +28,17 @@ type RedactRequest struct {
 	// Adapter is recorded as the redaction event's source.adapter, e.g. "cli"
 	// or "admin-api". Defaults to "admin".
 	Adapter string
+	// DryRun selects the targets and reports them without changing anything.
+	DryRun bool
 }
 
 // RedactResult reports a redaction. RedactionEventID is empty when nothing
-// matched, in which case nothing was written.
+// matched or on a dry run, in which case nothing was written.
 type RedactResult struct {
 	RedactionEventID string   `json:"redaction_event_id,omitempty"`
 	EventIDs         []string `json:"event_ids"`
+	SessionIDs       []string `json:"session_ids"` // the distinct sessions of EventIDs, sorted
+	DryRun           bool     `json:"dry_run,omitempty"`
 }
 
 // Redact clears the content of the target events in one transaction: it
@@ -81,9 +87,15 @@ func (s *Store) Redact(ctx context.Context, req RedactRequest) (RedactResult, er
 	if err != nil {
 		return RedactResult{}, err
 	}
-	res := RedactResult{EventIDs: make([]string, 0, len(targets))}
-	if len(targets) == 0 {
-		return res, nil
+	res := RedactResult{EventIDs: make([]string, 0, len(targets)), SessionIDs: []string{}, DryRun: req.DryRun}
+	sessions := map[string]bool{}
+	for _, tg := range targets {
+		res.EventIDs = append(res.EventIDs, tg.eventID)
+		sessions[tg.sessionID] = true
+	}
+	res.SessionIDs = slices.Sorted(maps.Keys(sessions)) // maps.Keys yields an iterator; Sorted collects it
+	if len(targets) == 0 || req.DryRun {
+		return res, nil // the deferred Rollback ends the transaction without writing
 	}
 
 	redaction, err := s.redactionRow(t, req, len(targets))
@@ -104,7 +116,6 @@ func (s *Store) Redact(ctx context.Context, req RedactRequest) (RedactResult, er
 		if tg.kind == "session_start" {
 			projects[tg.sessionID] = true
 		}
-		res.EventIDs = append(res.EventIDs, tg.eventID)
 	}
 	for session := range projects {
 		if err := recomputeProject(ctx, tx, session); err != nil {
@@ -149,6 +160,17 @@ func (s *Store) checkpoint(ctx context.Context) {
 	case busy != 0:
 		s.log.WarnContext(ctx, "checkpoint after redaction was blocked by a reader; the WAL is truncated at a later checkpoint")
 	}
+}
+
+// Vacuum rebuilds the database file, so pages freed by redaction leave it
+// and the file shrinks (§11.2: SHOULD after large redactions). It needs
+// free disk space about the size of the store and blocks writers while it
+// runs.
+func (s *Store) Vacuum(ctx context.Context) error {
+	if _, err := s.writer.ExecContext(ctx, `VACUUM`); err != nil {
+		return fmt.Errorf("vacuum: %w", err)
+	}
+	return nil
 }
 
 type target struct {
@@ -229,12 +251,16 @@ func (s *Store) redactionRow(t RedactTarget, req RedactRequest, count int) (row,
 	if err != nil {
 		return row{}, err
 	}
+	// The reason is the operator's free text: scrub it like any write (§11.1).
+	p, err := s.scrubJSON(b)
+	if err != nil {
+		return row{}, err
+	}
 	ts, err := formatTS(s.now())
 	if err != nil {
 		return row{}, err
 	}
-	p := string(b)
-	return row{sessionID: AdminSession, ts: ts, actor: "harness", kind: "redaction", payload: &p, adapter: req.Adapter}, nil
+	return row{sessionID: AdminSession, ts: ts, actor: "harness", kind: "redaction", payload: p, adapter: req.Adapter}, nil
 }
 
 // clearEvent redacts one event and everything derived from it.

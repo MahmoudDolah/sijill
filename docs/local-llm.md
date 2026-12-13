@@ -23,17 +23,38 @@ This guide covers building Sijill, running it in front of llama.cpp, configuring
 
 ## What you need
 
-- **Go** (the version in `go.mod`), to build the binary. It is pure Go with no cgo, so it needs no C toolchain.
+- **The `sijill` binary**: a [release archive](#1-get-the-binary), or Go (the version in `go.mod`) to build it. It is pure Go with no cgo, so building needs no C toolchain.
 - **A model server with an OpenAI-compatible `/v1/chat/completions` endpoint that supports tool calls.** The memory tools are ordinary function tools, so a server or chat template that ignores `tools` gives the model no memory. llama.cpp is the server the project tests against; the [other servers](#other-model-servers) should work but are untested.
 - **A model that calls tools reliably.** The evaluation so far used Qwen3-4B and Qwen3-8B, Q4_K_M quantization, on an 8 GB GPU. See [what to expect](#what-to-expect) before picking a very small model.
 
-## 1. Build
+## 1. Get the binary
+
+**From a release.** Each release has an archive per platform (Linux, macOS and Windows; amd64 and arm64) holding the `sijill` binary, this project's README, CHANGELOG and `SKILL.md`, plus a `SHA256SUMS` file. Check the download, unpack it, and put `sijill` somewhere on your `PATH`; the commands below write it as `bin/sijill`.
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf sijill_<version>_linux_amd64.tar.gz
+```
+
+**From source.**
 
 ```bash
 make build
 ```
 
-This writes `bin/sijill`.
+This writes `bin/sijill`. `make dist` builds the release archives into `dist/`; they are byte-identical to the published ones when built from the same tag with the toolchain in `go.mod`.
+
+**As a container.** The image runs `sijill serve` with the store in the `/data` volume. Inside the container both listeners bind `0.0.0.0`, so publish the ports on `127.0.0.1` only: the admin port can write to and redact the log.
+
+```bash
+docker run -d --name sijill -v sijill-data:/data \
+  -p 127.0.0.1:8787:8787 -p 127.0.0.1:8788:8788 \
+  -e SIJILL_PROXY_UPSTREAM=http://host.docker.internal:8080/v1 \
+  --add-host host.docker.internal:host-gateway \
+  ghcr.io/mahmouddolah/sijill:<version>
+```
+
+Other commands run the same way: `docker exec sijill sijill doctor`.
 
 ## 2. Start the model server
 
@@ -151,7 +172,15 @@ Each takes `--json` to print the exact result the model would get.
 
 Sijill reads `~/.config/sijill/sijill.yaml` if it exists. `--config <file>` or `SIJILL_CONFIG=<file>` names another file, which must then exist. Unknown keys are errors, so a typo doesn't fall back to a default silently.
 
-Every key can also be set by an environment variable: `SIJILL_` plus the key path in upper case, joined by underscores. `proxy.upstream` is `SIJILL_PROXY_UPSTREAM`, and `proxy.budget.max_calls` is `SIJILL_PROXY_BUDGET_MAX_CALLS`. A list, such as `scrub.extra_patterns` (`SIJILL_SCRUB_EXTRA_PATTERNS`), takes a YAML list (`["a", "b"]`) or one item per line. Commas don't separate items, since a pattern can contain one. Environment variables win over the file.
+Every key can also be set by an environment variable: `SIJILL_` plus the key path in upper case, joined by underscores. `proxy.upstream` is `SIJILL_PROXY_UPSTREAM`, and `proxy.budget.max_calls` is `SIJILL_PROXY_BUDGET_MAX_CALLS`. A list, such as `scrub.extra_patterns` (`SIJILL_SCRUB_EXTRA_PATTERNS`), takes a YAML list (`["a", "b"]`) or one item per line. Commas don't separate items, since a pattern can contain one. Environment variables win over the file. A `SIJILL_` variable that matches no key is ignored, and `serve` logs a warning naming it.
+
+To see what Sijill will actually use, and where each value comes from:
+
+```bash
+bin/sijill config check            # add --config <file> to check another file, --json for a script
+```
+
+It lists every key with its value and source (default, file, or the environment variable), and ends with `config check: ok`, or exits with status 1 and lists the invalid values and unknown variables. The admin token is shown only as set or not set.
 
 `serve` and the CLI commands read the same config, so they open the same store. The store path is, in order: `SIJILL_STORE_PATH`, `store.path` from the file, `$XDG_DATA_HOME/sijill/sijill.db`, then `~/.local/share/sijill/sijill.db`. Each CLI command's `--db` flag overrides all of these.
 
@@ -197,7 +226,7 @@ telemetry:
 | `proxy.budget.max_calls` | Memory tool calls per turn. After that the model must answer. |
 | `proxy.budget.max_result_tokens` | Total tool-result tokens per turn. |
 | `proxy.budget.max_seconds` | Wall-clock time per turn spent in memory tools. |
-| `proxy.queue_size` | Pending writes held in memory. When the queue is full, writes are dropped and counted (`dropped_writes` in health) rather than slowing the client. |
+| `proxy.queue_size` | Turns waiting to be written, held in memory. When the queue is full, a turn's recording is dropped and counted (`dropped_writes` in health) rather than slowing the client. |
 | `proxy.allowed_hosts` | Host names clients may use to reach the proxy, besides IP addresses, `localhost` and `*.localhost`. Needed only when a client connects by name, such as `host.docker.internal` from a container. Other names are refused, which stops web pages from reaching Sijill through DNS rebinding. |
 | `admin.listen` | The admin API (`/sijill/v1/health`, ingest). Loopback by default. |
 | `admin.allowed_hosts` | As `proxy.allowed_hosts`, for the admin port. |
@@ -279,7 +308,19 @@ Sijill keeps everything that goes through the proxy, word for word, so it's wort
   These are replaced with `[REDACTED:custom_1]`, `custom_2` and so on, in list order. Scrubbing only applies to new writes; it doesn't change what's already stored.
 - **Never stored:** the `Authorization` header. It's passed to the model server and nowhere else.
 - **Nothing leaves your machine** except requests to your model server and, if you turn on summaries, to the summaries endpoint.
-- **Deleting.** Removing chosen events (`sijill redact`) isn't implemented yet. Until it is, the only way to remove data is to stop `serve` and delete the store file with its `-wal` and `-shm` files. That deletes everything.
+- **Deleting.** `sijill redact` clears the content of chosen events: by id, by session, or by time range. It can run while `serve` is running. It first lists what it would clear and asks before doing it:
+
+  ```sh
+  bin/sijill redact --session proxy:01JF… --dry-run          # list only
+  bin/sijill redact --event 01JF… --event 01JG… --reason "pasted a key"
+  bin/sijill redact --after 2026-12-01T00:00:00Z --before 2026-12-02T00:00:00Z --yes
+  ```
+
+  Selectors combine: `--session X --after T` clears that session's events from `T` on. The event ids, sessions and times stay, so search results and `memory_read` show `redacted: true` where something was removed; the text is gone from the store, the search index and anything derived from it (facts, titles, summaries). Redaction can't be undone.
+
+  After a large redaction, `bin/sijill redact --vacuum` rebuilds the file so it shrinks; it needs free disk space about the size of the store. Copies and backups of the store file still hold the old content.
+
+  Programs can do the same on the admin port: `POST /sijill/v1/redact` with `{"target": {"session_id": "…"}, "reason": "…", "dry_run": true}`.
 
 ## Running it day to day
 
@@ -351,12 +392,13 @@ An 8B model is a better starting point than a 4B one.
 | `421 unrecognized Host header` | The client reached Sijill by a name other than an IP address or `localhost`. Add the name to `proxy.allowed_hosts` or `admin.allowed_hosts`. |
 | `415 Content-Type must be application/json` on the admin port | Add `-H 'Content-Type: application/json'`. |
 | `dropped_writes` above 0 in health | The write queue filled up. Raise `proxy.queue_size`, or check the disk. |
+| `divergences` in health rises with every turn | A client rewrites its history on each request (it edits, trims or re-formats earlier messages), so each turn replays the history and records it again. Send `X-Sijill-Session` and check what the client changes; the `serve` log names the session. |
+| `failed_writes` above 0 in health | A turn could not be written (the `serve` log says why). It is recorded with the conversation's next request. |
 
 `serve` logs warnings and errors (upstream failures, dropped writes, ignored headers) to stderr. It never logs request or response content.
 
 ## Not there yet
 
-- `sijill redact` (removing events from the store) is specified but not implemented.
 - OpenTelemetry export is specified but not implemented.
 - The MCP server, for clients that take MCP tools instead of going through a proxy, is planned for v0.2.
 - The proxy speaks the Chat Completions API only, not the Responses API or Anthropic's Messages API.

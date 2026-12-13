@@ -8,16 +8,18 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"sort"
 	"syscall"
+
+	"github.com/MahmoudDolah/sijill"
 )
 
 // Exit codes.
 const (
-	exitOK             = 0
-	exitFailure        = 1
-	exitUsage          = 2
-	exitNotImplemented = 3
+	exitOK      = 0
+	exitFailure = 1
+	exitUsage   = 2
 )
 
 type command struct {
@@ -42,18 +44,12 @@ func commands() map[string]command {
 		"read":     {"Read events by id, window or range (memory_read)", tool("read")},
 		"query":    {"Run one read-only SQL SELECT against the views (memory_query)", tool("query")},
 		"import":   {"Import transcripts (claude-code)", importCmd},
-		"redact":   {"Redact events by id, session or time range", notImplemented("redact")},
+		"redact":   {"Redact events by id, session or time range", stdinCommand(redactCmd)},
 		"project":  {"Run the projector once, or rebuild a projection", projectCmd},
 		"doctor":   {"Check SQLite capabilities, schema version and integrity", doctor},
-	}
-}
-
-// notImplemented returns a closure that remembers name; each stub reports
-// which subcommand was called.
-func notImplemented(name string) func(context.Context, []string, io.Writer, io.Writer) int {
-	return func(_ context.Context, _ []string, _, stderr io.Writer) int {
-		fmt.Fprintf(stderr, "sijill %s: not implemented\n", name)
-		return exitNotImplemented
+		"config":   {"Check the configuration: effective values, their sources, problems", configCmd},
+		"skill":    {"Print SKILL.md: the views and read-only commands, for shell agents", skillCmd},
+		"version":  {"Print the version", versionCmd},
 	}
 }
 
@@ -99,4 +95,21 @@ func main() {
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code) // os.Exit skips deferred calls, so stop() runs explicitly first
+}
+
+// skillCmd prints the embedded SKILL.md (SPEC §8.3).
+func skillCmd(_ context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		fmt.Fprintln(stderr, "usage: sijill skill")
+		return exitUsage
+	}
+	fmt.Fprint(stdout, sijill.Skill)
+	return exitOK
+}
+
+// versionCmd prints the release version (set at build time, see Makefile)
+// and the toolchain and platform it was built for.
+func versionCmd(_ context.Context, _ []string, stdout, _ io.Writer) int {
+	fmt.Fprintf(stdout, "sijill %s (%s %s/%s)\n", sijill.Version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	return exitOK
 }

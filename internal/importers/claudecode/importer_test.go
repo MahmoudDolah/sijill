@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/MahmoudDolah/sijill/internal/store"
@@ -227,5 +228,58 @@ func TestSessionKey(t *testing.T) {
 		if got := sessionKey(tt.r); got != tt.want {
 			t.Errorf("sessionKey(%+v) = %q, want %q", tt.r, got, tt.want)
 		}
+	}
+}
+
+// countingStore counts write transactions.
+type countingStore struct {
+	*store.Store
+	calls int
+}
+
+func (c *countingStore) AppendLinked(ctx context.Context, evs []store.LinkedEvent) ([]store.AppendResult, error) {
+	c.calls++
+	return c.Store.AppendLinked(ctx, evs)
+}
+
+// Records are written in batches, one transaction per file here, not one
+// per record (review M4); parents still resolve within a batch.
+func TestImportBatches(t *testing.T) {
+	cs := &countingStore{Store: openStore(t)}
+	rep := importAll(t, cs, false)
+	if cs.calls != rep.Files {
+		t.Errorf("%d write transactions for %d files (%d records), want one per file", cs.calls, rep.Files, rep.Records)
+	}
+}
+
+// An invalid record in a batch is skipped alone: the batch is retried
+// record by record, and the session_start it carried moves to the
+// session's next record.
+func TestImportInvalidRecordInBatch(t *testing.T) {
+	dir := t.TempDir()
+	lines := []string{
+		`{"type":"user","uuid":"u1","timestamp":"yesterday","sessionId":"s","cwd":"/w/p","message":{"role":"user","content":"bad time"}}`,
+		`{"type":"user","uuid":"u2","timestamp":"2026-11-02T09:00:00Z","sessionId":"s","cwd":"/w/p","message":{"role":"user","content":"run it"}}`,
+		`{"type":"assistant","uuid":"u3","timestamp":"2026-11-02T09:00:01Z","sessionId":"s","message":{"role":"assistant","model":"m","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}`,
+		`{"type":"user","uuid":"u4","timestamp":"2026-11-02T09:00:02Z","sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a.go"}]}}`,
+	}
+	f := filepath.Join(dir, "s.jsonl")
+	if err := os.WriteFile(f, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cs := &countingStore{Store: openStore(t)}
+	rep, err := New(cs, Options{Logger: quiet}).ImportFiles(context.Background(), []string{f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Invalid != 1 || rep.Written != 4 || cs.calls != 1+len(lines) {
+		t.Errorf("report %+v after %d transactions; want 1 invalid, 4 written, a failed batch then one per record", rep, cs.calls)
+	}
+	evs := session(t, cs.Store, "cc:s")
+	if len(evs) != 4 || evs[0].Kind != "session_start" || evs[1].Kind != "message" {
+		t.Fatalf("events %+v", evs)
+	}
+	if evs[3].Kind != "tool_result" || evs[3].ParentID != evs[2].EventID {
+		t.Errorf("result parent %q, want %q", evs[3].ParentID, evs[2].EventID)
 	}
 }

@@ -83,8 +83,10 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 		mode = "rw"
 	}
 	writer, err := sql.Open("sqlite", dsn(abs, url.Values{
-		"mode":    {mode},
-		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "foreign_keys(1)", "secure_delete(1)"},
+		"mode": {mode},
+		// synchronous(NORMAL) is safe in WAL mode: a power cut may lose the last
+		// commits but never corrupts the file, and each commit skips an fsync.
+		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)", "secure_delete(1)"},
 		"_txlock": {"immediate"}, // take the write lock at BEGIN, so concurrent writers wait instead of failing on upgrade
 	}))
 	if err != nil {

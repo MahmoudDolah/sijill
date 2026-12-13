@@ -3,7 +3,7 @@
 # each holding the sijill binary, LICENSE, README.md, CHANGELOG.md and
 # SKILL.md, plus SHA256SUMS. The output is reproducible: the same commit
 # and Go toolchain give byte-identical files (no cgo, -trimpath, no build
-# id, archive entries with fixed owners, order and mtimes).
+# id, archive entries with fixed owners, sorted order and fixed mtimes).
 #
 # Usage: scripts/dist.sh VERSION [OUT]
 set -euo pipefail
@@ -37,7 +37,9 @@ for p in $platforms; do
 	find "$dir" -exec touch -h -d "@$epoch" {} +
 	if [ "$os" = windows ]; then
 		# -X drops extra attributes (uid/gid, access times); -D drops directory entries.
-		(cd "$work" && TZ=UTC zip -q -X -D -r "$out/$name.zip" "$name")
+		# Files are listed in sorted order: zip -r would add them in the order the
+		# filesystem lists the directory, which differs between machines.
+		(cd "$work" && find "$name" -type f | LC_ALL=C sort | TZ=UTC zip -q -X -D "$out/$name.zip" -@)
 	else
 		tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$epoch" \
 			-C "$work" -cf - "$name" | gzip -n -9 >"$out/$name.tar.gz"

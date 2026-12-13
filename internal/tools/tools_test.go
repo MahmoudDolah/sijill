@@ -58,6 +58,9 @@ func TestTurnBudget(t *testing.T) {
 	if err := b.Begin(); err == nil {
 		t.Error("third call allowed")
 	}
+	if calls, _ := b.Used(); calls != 3 { // a refused call still counts as begun (§8.1.6 rule 6)
+		t.Errorf("calls begun = %d, want 3", calls)
+	}
 	if r := b.Remaining(); r.CallsRemaining != 0 || r.ResultTokensRemaining != 0 {
 		t.Errorf("exhausted = %+v", r)
 	}

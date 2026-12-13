@@ -58,10 +58,11 @@ var errExhausted = errors.New("memory budget for this turn is used up")
 func (b *TurnBudget) Begin() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.calls >= b.limits.Calls || b.tokens >= b.limits.ResultTokens || b.wall >= b.limits.Wall {
+	exhausted := b.calls >= b.limits.Calls || b.tokens >= b.limits.ResultTokens || b.wall >= b.limits.Wall
+	b.calls++ // a refused call still counts as begun (SPEC §8.1.6 rule 6)
+	if exhausted {
 		return errExhausted
 	}
-	b.calls++
 	return nil
 }
 
@@ -73,7 +74,8 @@ func (b *TurnBudget) End(resultBytes int, elapsed time.Duration) {
 	b.wall += elapsed
 }
 
-// Used reports the calls begun and the result tokens charged so far.
+// Used reports the calls begun, those refused with budget_exhausted
+// included, and the result tokens charged so far.
 func (b *TurnBudget) Used() (calls, resultTokens int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 380" width="820" height="380" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-labelledby="ttl desc">
+<title id="ttl">Answer accuracy and latency with and without Sijill</title>
+<desc id="desc">Accuracy, no memory vs memory tools: LongMemEval 4B 16.7 vs 25.0 percent, 8B 16.7 vs 30.0; dogfood 4B 18.9 vs 28.8, 8B 11.3 vs 20.8. Median latency for 8B: LongMemEval 23.0 vs 9.3 seconds, dogfood 40.9 vs 8.0.</desc>
+<style>
+.t{font-size:15px;font-weight:600;fill:#191919}.s,.a{font-size:12px;fill:#666}.v{font-size:11px;fill:#191919}.g{stroke:#e5e5e5;stroke-width:1}.ax{stroke:#bdbdbd;stroke-width:1}.b0{fill:#8c8c8c}.b1{fill:#257de0}
+@media (prefers-color-scheme: dark){.t,.v{fill:#efefef}.s,.a{fill:#9c9c9c}.g{stroke:#333}.ax{stroke:#555}.b0{fill:#6e6e6e}.b1{fill:#338ced}}
+</style>
+<rect x="0" y="8" width="12" height="12" rx="2" class="b0"/>
+<text x="18" y="18" class="a">No memory (newest history that fits in 16k context)</text>
+<rect x="360" y="8" width="12" height="12" rx="2" class="b1"/>
+<text x="378" y="18" class="a">Sijill memory tools</text>
+<text x="0" y="58" class="t">Answer accuracy</text>
+<text x="0" y="76" class="s">Higher is better</text>
+<line x1="34" x2="470" y1="300.0" y2="300.0" class="g"/>
+<text x="28" y="304.0" class="a" text-anchor="end">0%</text>
+<line x1="34" x2="470" y1="240.6" y2="240.6" class="g"/>
+<text x="28" y="244.6" class="a" text-anchor="end">10%</text>
+<line x1="34" x2="470" y1="181.1" y2="181.1" class="g"/>
+<text x="28" y="185.1" class="a" text-anchor="end">20%</text>
+<line x1="34" x2="470" y1="121.7" y2="121.7" class="g"/>
+<text x="28" y="125.7" class="a" text-anchor="end">30%</text>
+<path class="b0" d="M61.5,300 V204.8 Q61.5,200.8 65.5,200.8 H83.5 Q87.5,200.8 87.5,204.8 V300 Z"><title>LongMemEval, Qwen3-4B, no memory: 16.7%</title></path>
+<text x="74.5" y="194.8" class="v" text-anchor="middle">16.7%</text>
+<path class="b1" d="M89.5,300 V155.4 Q89.5,151.4 93.5,151.4 H111.5 Q115.5,151.4 115.5,155.4 V300 Z"><title>LongMemEval, Qwen3-4B, Sijill memory tools: 25%</title></path>
+<text x="102.5" y="145.4" class="v" text-anchor="middle">25%</text>
+<text x="88.5" y="320" class="a" text-anchor="middle">LongMemEval</text>
+<text x="88.5" y="336" class="a" text-anchor="middle">Qwen3-4B</text>
+<path class="b0" d="M170.5,300 V204.8 Q170.5,200.8 174.5,200.8 H192.5 Q196.5,200.8 196.5,204.8 V300 Z"><title>LongMemEval, Qwen3-8B, no memory: 16.7%</title></path>
+<text x="183.5" y="194.8" class="v" text-anchor="middle">16.7%</text>
+<path class="b1" d="M198.5,300 V125.7 Q198.5,121.7 202.5,121.7 H220.5 Q224.5,121.7 224.5,125.7 V300 Z"><title>LongMemEval, Qwen3-8B, Sijill memory tools: 30%</title></path>
+<text x="211.5" y="115.7" class="v" text-anchor="middle">30%</text>
+<text x="197.5" y="320" class="a" text-anchor="middle">LongMemEval</text>
+<text x="197.5" y="336" class="a" text-anchor="middle">Qwen3-8B</text>
+<path class="b0" d="M279.5,300 V191.7 Q279.5,187.7 283.5,187.7 H301.5 Q305.5,187.7 305.5,191.7 V300 Z"><title>Dogfood, Qwen3-4B, no memory: 18.9%</title></path>
+<text x="292.5" y="181.7" class="v" text-anchor="middle">18.9%</text>
+<path class="b1" d="M307.5,300 V132.8 Q307.5,128.8 311.5,128.8 H329.5 Q333.5,128.8 333.5,132.8 V300 Z"><title>Dogfood, Qwen3-4B, Sijill memory tools: 28.8%</title></path>
+<text x="320.5" y="122.8" class="v" text-anchor="middle">28.8%</text>
+<text x="306.5" y="320" class="a" text-anchor="middle">Dogfood</text>
+<text x="306.5" y="336" class="a" text-anchor="middle">Qwen3-4B</text>
+<path class="b0" d="M388.5,300 V236.8 Q388.5,232.8 392.5,232.8 H410.5 Q414.5,232.8 414.5,236.8 V300 Z"><title>Dogfood, Qwen3-8B, no memory: 11.3%</title></path>
+<text x="401.5" y="226.8" class="v" text-anchor="middle">11.3%</text>
+<path class="b1" d="M416.5,300 V180.4 Q416.5,176.4 420.5,176.4 H438.5 Q442.5,176.4 442.5,180.4 V300 Z"><title>Dogfood, Qwen3-8B, Sijill memory tools: 20.8%</title></path>
+<text x="429.5" y="170.4" class="v" text-anchor="middle">20.8%</text>
+<text x="415.5" y="320" class="a" text-anchor="middle">Dogfood</text>
+<text x="415.5" y="336" class="a" text-anchor="middle">Qwen3-8B</text>
+<line x1="34" x2="470" y1="300" y2="300" class="ax"/>
+<text x="540" y="58" class="t">Median time per answer</text>
+<text x="540" y="76" class="s">Lower is better</text>
+<line x1="574" x2="820" y1="300.0" y2="300.0" class="g"/>
+<text x="568" y="304.0" class="a" text-anchor="end">0 s</text>
+<line x1="574" x2="820" y1="230.7" y2="230.7" class="g"/>
+<text x="568" y="234.7" class="a" text-anchor="end">15 s</text>
+<line x1="574" x2="820" y1="161.3" y2="161.3" class="g"/>
+<text x="568" y="165.3" class="a" text-anchor="end">30 s</text>
+<line x1="574" x2="820" y1="92.0" y2="92.0" class="g"/>
+<text x="568" y="96.0" class="a" text-anchor="end">45 s</text>
+<path class="b0" d="M608.5,300 V197.7 Q608.5,193.7 612.5,193.7 H630.5 Q634.5,193.7 634.5,197.7 V300 Z"><title>LongMemEval, Qwen3-8B, no memory: 23 s</title></path>
+<text x="621.5" y="187.7" class="v" text-anchor="middle">23 s</text>
+<path class="b1" d="M636.5,300 V261.0 Q636.5,257.0 640.5,257.0 H658.5 Q662.5,257.0 662.5,261.0 V300 Z"><title>LongMemEval, Qwen3-8B, Sijill memory tools: 9.3 s</title></path>
+<text x="649.5" y="251.0" class="v" text-anchor="middle">9.3 s</text>
+<text x="635.5" y="320" class="a" text-anchor="middle">LongMemEval</text>
+<text x="635.5" y="336" class="a" text-anchor="middle">Qwen3-8B</text>
+<path class="b0" d="M731.5,300 V115.0 Q731.5,111.0 735.5,111.0 H753.5 Q757.5,111.0 757.5,115.0 V300 Z"><title>Dogfood, Qwen3-8B, no memory: 40.9 s</title></path>
+<text x="744.5" y="105.0" class="v" text-anchor="middle">40.9 s</text>
+<path class="b1" d="M759.5,300 V267.0 Q759.5,263.0 763.5,263.0 H781.5 Q785.5,263.0 785.5,267.0 V300 Z"><title>Dogfood, Qwen3-8B, Sijill memory tools: 8 s</title></path>
+<text x="772.5" y="257.0" class="v" text-anchor="middle">8 s</text>
+<text x="758.5" y="320" class="a" text-anchor="middle">Dogfood</text>
+<text x="758.5" y="336" class="a" text-anchor="middle">Qwen3-8B</text>
+<line x1="574" x2="820" y1="300" y2="300" class="ax"/>
+<text x="0" y="372" class="a">Local Qwen3 models (Q4_K_M) on llama.cpp; LongMemEval-S, 60 questions; dogfood, 53 questions. Judge: Qwen3-8B. See eval/results.</text>
+</svg>

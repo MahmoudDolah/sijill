@@ -246,7 +246,7 @@ Input: `query` (required), optional filters `session_id`, `actor[]`, `kind[]`, `
 
 Behavior:
 
-- **Query syntax.** Accept bare terms, `"phrases"`, `OR`, `AND`, `NOT` (uppercase, as in FTS5), balanced parentheses, and a trailing `*` on a term or phrase. Every other token, including column filters (`content:foo`), `NEAR(…)`, `^` and terms with punctuation (`prc-usd`, `a.b`), is treated as literal text by quoting it, never as an FTS5 operator and never as an error. If the sanitized query still fails to parse (for example a leading `NOT`, a dangling `OR` or unbalanced parentheses), retry once with every token quoted. Always report the query actually run in `query_used`.
+- **Query syntax.** Accept bare terms, `"phrases"`, `OR`, `AND`, `NOT` (uppercase, as in FTS5), balanced parentheses, and a trailing `*` on a term or phrase. Every other token, including column filters (`content:foo`), `NEAR(…)`, `^` and terms with punctuation (`prc-usd`, `a.b`), is treated as literal text by quoting it, never as an FTS5 operator and never as an error. A NUL character separates tokens, like a space. If the sanitized query still fails to parse (for example a leading `NOT`, a dangling `OR` or unbalanced parentheses), retry once with every token quoted. Always report the query actually run in `query_used`.
 - **Filters.** `since` and `until` are RFC 3339 timestamps, normalized as in §3.3; an unparsable value is `invalid_argument`. A `session_id` that names no session is `not_found`.
 - **Ranking.** `bm25` with `content` weighted 1.0 and `name` weighted 2.0, ties broken by newer `ts`. Implementations MAY use other ranking and MUST report it in `memory_describe.help`.
 - **Snippets.** Each hit carries a snippet of about 32 tokens around the match, with matches wrapped in `«` `»`.
@@ -269,7 +269,7 @@ Internal events (§8.1.6) are returned in `event_ids` mode, since `memory_search
 
 ### 6.5 memory_query
 
-Input: `{sql, params?, limit?}`. Output: `{columns, rows, row_count, truncated, elapsed_ms}`. Safety per §5.1.
+Input: `{sql, params?, limit?}`. Output: `{columns, rows, row_count, truncated, elapsed_ms}`. Safety per §5.1. An infinite float, which JSON cannot hold, is returned as the string `"Infinity"` or `"-Infinity"`.
 
 ### 6.6 Errors
 
@@ -277,7 +277,7 @@ Every tool returns either a result object or `{"error": {"code", "message", "hin
 
 | `code` | Meaning |
 |---|---|
-| `invalid_argument` | Input failed schema validation. |
+| `invalid_argument` | Input failed schema validation, or asked for a result larger than the turn's remaining result budget (§6.8). |
 | `syntax_error` | Search or SQL syntax could not be parsed. |
 | `not_found` | Unknown event or session id. |
 | `forbidden` | SQL tried to write, attach, pragma, or read outside the views. |
@@ -301,6 +301,8 @@ Adapters that run a tool loop on the model's behalf (§8.1) MUST enforce per-tur
 | Wall time spent in memory tools per turn | 10 s |
 
 When a limit is hit, the next memory tool call returns `budget_exhausted` with hint "Answer with what you have." Remaining budget is reported by `memory_describe`.
+
+No single result may take the turn past its result-token limit. A call whose result would be larger than the result tokens left returns `invalid_argument` instead, with a message naming both sizes and a hint to ask for less (fewer ids, a smaller window or `max_chars_per_event`, a lower `limit`). The refusal counts as a call and is charged its own size, so a smaller request can still fit. Without this, one `memory_read` (up to 20 events of 4,000 characters by default) could overshoot the limit several times over.
 
 ---
 
@@ -554,6 +556,7 @@ No one, in normal operation: the projector runs in the background inside `sijill
 ### 11.1 Secret scrubbing
 
 - Before any write, content and payloads pass through a scrubber that replaces matches with `[REDACTED:<type>]`.
+- Every string in `payload` and `attrs` is scrubbed, and a string that is the value of a JSON object key is scrubbed as `key=value`, so `{"password": "hunter22"}` (a tool call's parsed arguments, say) is caught as `password=hunter22` would be in `content`.
 - v0.1 ships patterns for common credential formats (cloud provider keys, GitHub and Slack tokens, private-key blocks, bearer tokens, `password=`-style assignments). Patterns are configurable.
 - This is the one deliberate exception to G1: a secret is never worth keeping verbatim.
 
@@ -574,7 +577,7 @@ On a single local SQLite file, overwriting is a stronger guarantee than encrypti
 
 ## 12. Configuration (reference)
 
-`sijill.yaml`, with every key overridable by an `SIJILL_`-prefixed environment variable.
+`sijill.yaml`, with every key overridable by an `SIJILL_`-prefixed environment variable. A list key, such as `scrub.extra_patterns`, takes a YAML list (`["a", "b"]`) or one item per line, never a comma-separated value, since a pattern may contain a comma.
 
 The store path is resolved the same way by the proxy and every CLI command: `SIJILL_STORE_PATH`, else `store.path` from the file, else `$XDG_DATA_HOME/sijill/sijill.db`, else `~/.local/share/sijill/sijill.db`. A command's `--db` flag overrides all of them.
 

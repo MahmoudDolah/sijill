@@ -105,3 +105,41 @@ func TestErrors(t *testing.T) {
 		t.Errorf("empty file: %v", err)
 	}
 }
+
+// A pattern can hold a comma ({6,8}); splitting the variable on commas
+// would turn it into other patterns, which scrub stored content for good.
+func TestListFromEnv(t *testing.T) {
+	none := filepath.Join(t.TempDir(), "none.yaml")
+	tests := []struct {
+		name, val string
+		want      []string
+	}{
+		{"one pattern with a comma", `EMP-[0-9]{6,8}`, []string{`EMP-[0-9]{6,8}`}},
+		{"one per line", "EMP-[0-9]{6,8}\nfoo\\d+\n", []string{`EMP-[0-9]{6,8}`, `foo\d+`}},
+		{"list", `["EMP-[0-9]{6,8}", 'foo\d+']`, []string{`EMP-[0-9]{6,8}`, `foo\d+`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := Load(none, false, "/home/u", func(k string) string {
+				if k == "SIJILL_SCRUB_EXTRA_PATTERNS" {
+					return tt.val
+				}
+				return ""
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Scrub.ExtraPatterns; strings.Join(got, "\x00") != strings.Join(tt.want, "\x00") {
+				t.Errorf("extra_patterns = %q, want %q", got, tt.want)
+			}
+		})
+	}
+	if _, err := Load(none, false, "/home/u", func(k string) string {
+		if k == "SIJILL_SCRUB_EXTRA_PATTERNS" {
+			return `["unclosed`
+		}
+		return ""
+	}); err == nil {
+		t.Error("a malformed list was accepted")
+	}
+}

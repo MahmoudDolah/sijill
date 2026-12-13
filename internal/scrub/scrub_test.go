@@ -1,6 +1,7 @@
 package scrub
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -94,5 +95,34 @@ func TestExtraPattern(t *testing.T) {
 	}
 	if _, err := NewPattern("bad", `(`); err == nil {
 		t.Error("NewPattern accepted an invalid expression")
+	}
+}
+
+// A secret under a key that names it (a tool call's parsed arguments, say)
+// is caught as the same text would be in content: "password=hunter22".
+func TestValueKeyedSecret(t *testing.T) {
+	s := New()
+	tests := []struct {
+		name string
+		in   map[string]any
+		key  string
+		want any
+	}{
+		{"password", map[string]any{"password": "hunter22"}, "password", "[REDACTED:password]"},
+		{"api_key", map[string]any{"api_key": "abcd1234"}, "api_key", "[REDACTED:password]"},
+		{"nested", map[string]any{"env": map[string]any{"DB_PASSWORD": "s3cr3t!x"}}, "env",
+			map[string]any{"DB_PASSWORD": "[REDACTED:password]"}},
+		{"value with more text", map[string]any{"password": "hunter22 is set"}, "password", "[REDACTED:password] is set"},
+		{"key that names no secret", map[string]any{"query": "hunter22"}, "query", "hunter22"},
+		{"value too short", map[string]any{"password": "***"}, "password", "***"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, _ := s.Value(tt.in)
+			g := got.(map[string]any)[tt.key]
+			if fmt.Sprint(g) != fmt.Sprint(tt.want) {
+				t.Errorf("%s = %v, want %v", tt.key, g, tt.want)
+			}
+		})
 	}
 }

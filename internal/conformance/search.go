@@ -57,6 +57,15 @@ func testSearch(t *testing.T, b Backend) {
 			t.Errorf("query_used = %q, want NEAR quoted", q)
 		}
 	})
+	t.Run("NUL is a separator", func(t *testing.T) {
+		// FTS5 reads a NUL as the end of the query and fails with an error
+		// that is not a syntax error, so it must never reach the MATCH.
+		m := search(t, `{"query":"deploy\u0000ed"}`)
+		if m["error"] != nil {
+			t.Fatalf("error %v", m["error"])
+		}
+		same(t, `{"query":"\"staging\u0000cluster\""}`, c.deployed)
+	})
 	t.Run("query_used fallback", func(t *testing.T) {
 		m := search(t, `{"query":"release OR"}`)
 		if q := m["query_used"]; q != `"release" "OR"` {

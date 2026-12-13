@@ -186,3 +186,19 @@ func TestServeExtraScrubPatterns(t *testing.T) {
 		t.Errorf("stored %q, want the custom pattern scrubbed", content)
 	}
 }
+
+// A config key the binary cannot act on yet must not be ignored silently.
+func TestServeWarnsOnUnsupportedTelemetry(t *testing.T) {
+	for _, tt := range []struct {
+		endpoint string
+		warn     bool
+	}{{"", false}, {"http://127.0.0.1:4318", true}} {
+		var buf strings.Builder
+		cfg := config.Default(t.TempDir())
+		cfg.Telemetry.OTLPEndpoint = tt.endpoint
+		warnUnsupported(cfg, slog.New(slog.NewTextHandler(&buf, nil)))
+		if got := strings.Contains(buf.String(), "telemetry.otlp_endpoint"); got != tt.warn {
+			t.Errorf("endpoint %q: warned = %v, want %v (log %q)", tt.endpoint, got, tt.warn, buf.String())
+		}
+	}
+}

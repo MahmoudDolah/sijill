@@ -16,8 +16,10 @@ type part struct {
 }
 
 // lex splits a query into words, "phrases" and parentheses. An unterminated
-// phrase runs to the end of the query.
+// phrase runs to the end of the query. A NUL counts as a space: FTS5 would
+// read it as the end of the query and fail with a non-syntax error.
 func lex(q string) []part {
+	q = strings.ReplaceAll(q, "\x00", " ")
 	var parts []part
 	for i := 0; i < len(q); {
 		c := q[i]

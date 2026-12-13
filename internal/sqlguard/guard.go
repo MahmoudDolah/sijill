@@ -11,6 +11,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -191,6 +192,14 @@ func (g *Guard) cell(v any) (any, bool) {
 		s = x
 	case time.Time: // the driver parses columns declared DATE/DATETIME; keep §3.3 form
 		return x.UTC().Format("2006-01-02T15:04:05.000000Z"), false
+	case float64: // JSON has no infinity (SQLite has no NaN: it stores NULL)
+		switch {
+		case math.IsInf(x, 1):
+			return "Infinity", false
+		case math.IsInf(x, -1):
+			return "-Infinity", false
+		}
+		return x, false
 	default:
 		return v, false
 	}
@@ -221,8 +230,10 @@ func (g *Guard) classify(ctx, qctx context.Context, err error) error {
 	// A denied function is reported as SQLITE_ERROR, not SQLITE_AUTH, so match the message.
 	case strings.Contains(msg, "not authorized"):
 		return fmt.Errorf("%w: %s (only the documented v_* views and allowlisted functions are allowed)", ErrForbidden, msg)
-	// Placeholder count checks by database/sql and by the driver.
-	case strings.HasPrefix(msg, "sql: expected"), strings.Contains(msg, "missing argument"):
+	// Placeholder checks by database/sql and by the driver. Named parameters
+	// (:a, @a, $a) are never bound, since params bind to ? placeholders.
+	case strings.HasPrefix(msg, "sql: expected"), strings.Contains(msg, "missing argument"),
+		strings.Contains(msg, "missing named argument"):
 		return fmt.Errorf("%w: %w", ErrSyntax, err)
 	}
 	var se *sqlite.Error

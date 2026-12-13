@@ -91,6 +91,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, ready func(
 		tl      *tools.Tools
 		closers []func() error
 	)
+	warnUnsupported(cfg, log)
 	sc, err := scrubber(cfg)
 	if err != nil {
 		return err
@@ -192,6 +193,15 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, ready func(
 		serveErr = nil
 	}
 	return errors.Join(append([]error{serveErr}, errs...)...)
+}
+
+// warnUnsupported logs config keys this build accepts but cannot act on
+// yet, so setting one is not silently ignored.
+func warnUnsupported(cfg config.Config, log *slog.Logger) {
+	if cfg.Telemetry.OTLPEndpoint != "" {
+		log.Warn("telemetry export is not implemented in this version; telemetry.otlp_endpoint is ignored",
+			"otlp_endpoint", cfg.Telemetry.OTLPEndpoint)
+	}
 }
 
 // openMemory opens the store (creating it), the guarded query pool and the

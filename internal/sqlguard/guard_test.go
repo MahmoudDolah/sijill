@@ -219,3 +219,31 @@ func TestQueryValueLimit(t *testing.T) {
 		t.Errorf("err = %v, want ErrTooLarge", err)
 	}
 }
+
+// Named parameters are not bound (params bind to ? placeholders); using one
+// is the model's mistake, so it is a syntax error, not an internal one.
+func TestQueryNamedParams(t *testing.T) {
+	g := openGuard(t, sqlguard.Options{})
+	for _, q := range []string{`SELECT :since`, `SELECT @x`, `SELECT $x`} {
+		if _, err := g.Query(context.Background(), q, []any{"x"}, 0); !errors.Is(err, sqlguard.ErrSyntax) {
+			t.Errorf("%s: err %v, want ErrSyntax", q, err)
+		}
+	}
+}
+
+// JSON has no infinity, so an infinite float (1e999, or a float overflow)
+// must come back as a value the tool result can encode.
+func TestQueryInfinity(t *testing.T) {
+	g := openGuard(t, sqlguard.Options{})
+	res, err := g.Query(context.Background(), `SELECT 1e999, -1e999, 1.5`, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(res.Rows)
+	if err != nil {
+		t.Fatalf("rows do not encode: %v", err)
+	}
+	if string(b) != `[["Infinity","-Infinity",1.5]]` {
+		t.Errorf("rows %s", b)
+	}
+}

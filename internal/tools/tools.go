@@ -115,6 +115,14 @@ func (t *Tools) Call(ctx context.Context, name string, input json.RawMessage, bu
 		raw = encodeError(toolErr(CodeInternal, "encode result: "+err.Error(), ""))
 	}
 	if budget != nil {
+		// A result may not take the turn past its token budget (§6.8): it is
+		// refused, so the model can ask for less, and the refusal is charged.
+		if left := budget.Remaining().ResultTokensRemaining; err == nil && resultTokens(len(raw)) > left {
+			raw = encodeError(toolErr(CodeInvalidArgument,
+				fmt.Sprintf("the result is about %d tokens; this turn has %d result tokens left", resultTokens(len(raw)), left),
+				"Ask for less: fewer event_ids, a smaller before/after or max_chars_per_event, a lower limit, "+
+					"or fewer columns and rows."))
+		}
 		budget.End(len(raw), time.Since(start))
 	}
 	return raw

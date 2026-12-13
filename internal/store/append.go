@@ -123,10 +123,9 @@ func (s *Store) prepare(ev Event) (row, error) {
 		return row{}, err
 	}
 	if ev.Attrs != nil {
-		attrs := maps.Clone(ev.Attrs) // scrub a copy; the caller's map stays as it was
-		for k, v := range attrs {
-			attrs[k], _ = s.scrubber.Value(v)
-		}
+		// Scrub a copy, so the caller's map stays as it was, and as a whole,
+		// so each value is scrubbed with its key.
+		attrs, _ := s.scrubber.Value(maps.Clone(ev.Attrs))
 		b, err := json.Marshal(attrs)
 		if err != nil {
 			return row{}, fmt.Errorf("attrs: %w", ErrInvalidArgument)

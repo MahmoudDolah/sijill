@@ -720,3 +720,31 @@ func TestTurnIsolation(t *testing.T) {
 		})
 	}
 }
+
+// llama.cpp answers HTTP 500 when it cannot parse the model's tool-call
+// JSON. In a follow-up round that error reaches the client unchanged
+// (§8.1.8), the turn records its request and internal calls but no
+// response, and the client's retry records nothing twice.
+func TestUpstreamErrorInFollowUpRound(t *testing.T) {
+	e := newEnv(t, defaultOpts())
+	parseErr := `{"error":{"code":500,"message":"Failed to parse tool call arguments as JSON","type":"server_error"}}`
+	e.up.push(
+		calls(t, call{"m1", "memory_search", `{"query":"price"}`}),
+		func() (int, string) { return 500, parseErr },
+	)
+	code, body := e.chat(req(sys, user1))
+	if code != 500 || body != parseErr {
+		t.Fatalf("client got %d %s, want the upstream 500 unchanged", code, body)
+	}
+	if got := kinds(e.events()); got != "harness/session_start system/message user/message assistant/tool_call* tool/tool_result*" {
+		t.Fatalf("events after the failed turn: %s", got)
+	}
+
+	e.up.push(answer(t, "prc_v2."))
+	if code, _ := e.chat(req(sys, user1)); code != 200 {
+		t.Fatalf("retry: %d", code)
+	}
+	if got := kinds(e.events()); got != "harness/session_start system/message user/message assistant/tool_call* tool/tool_result* assistant/message" {
+		t.Errorf("events after the retry: %s", got)
+	}
+}

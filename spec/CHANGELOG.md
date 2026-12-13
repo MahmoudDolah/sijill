@@ -2,6 +2,11 @@
 
 ## 0.1.0-draft — 2026-12-06
 
+- §6.8, §6.6: a result that would take the turn past its result-token limit is refused with `invalid_argument` and a hint to ask for less. Before, the budget was checked only before a call, so one result could overshoot it without bound; the M7/M8 eval overflowed a 16k upstream context 4 times in about 900 runs.
+- §12: a list key set from the environment is a YAML list or one item per line. The reference split it on commas, so `SIJILL_SCRUB_EXTRA_PATTERNS='EMP-[0-9]{6,8}'` became the patterns `EMP-[0-9]{6` and `8}`, and the second scrubbed every `8}` from stored content.
+- §6.5: an infinite float in a `memory_query` result is returned as `"Infinity"` or `"-Infinity"`. Before, the result could not be encoded, the call returned `internal`, and the proxy failed the turn open.
+- §6.3: a NUL character in a search query separates tokens. FTS5 read it as the end of the query and failed with an error that was not a syntax error, so the call returned `internal` and the proxy failed the turn open.
+- §11.1: a string under a JSON object key in `payload` or `attrs` is scrubbed as `key=value`. Before, values were scrubbed alone, so a secret in a tool call's parsed arguments (`{"password": "hunter22"}`) was stored, while the same call's `content` was scrubbed.
 - §12: the store path is resolved in one order (`SIJILL_STORE_PATH`, `store.path`, `$XDG_DATA_HOME`, `~/.local/share`) by the proxy and the CLI alike. Before, the CLI ignored `store.path` and the proxy ignored `XDG_DATA_HOME`, so they could open different stores.
 - §14: an unofficial judge may add rules that only make it stricter (for example, a refusal does not contain the answer); results record the judge prompt version.
 - §9.4: model-derived outputs are cached with their sources, called outside write transactions, versioned by code, prompt and model, and retried (not cached) on failure. New §9.4.1 defines session summaries: when a session is due, the reference transcript and its truncation, the output format, provenance, and what the watermark means for a per-session projection. `session_ref` in `tools.schema.json` gains an optional `summary`, shown by `memory_describe` and `memory_read`.

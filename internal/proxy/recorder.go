@@ -40,7 +40,8 @@ type recorder struct {
 	dropped atomic.Int64
 	failed  atomic.Int64
 	done    chan struct{}
-	once    sync.Once
+	mu      sync.RWMutex // held for reading while sending on ch, for writing to close it
+	closed  bool
 	callIDs map[string]string // session + "\x00" + tool_call_id -> event id, written by run only
 }
 
@@ -50,9 +51,16 @@ func newRecorder(st Store, size int, log *slog.Logger) *recorder {
 	return r
 }
 
-// enqueue adds a job without blocking. A full queue drops the job, logs it
-// and counts it.
+// enqueue adds a job without blocking. A full or closed queue drops the
+// job, logs it and counts it.
 func (r *recorder) enqueue(j job) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.closed { // a turn that outlived shutdown's grace period
+		r.dropped.Add(1)
+		r.log.Error("recording queue closed; dropped a write", "events", len(j.events), "dropped_total", r.dropped.Load())
+		return
+	}
 	select {
 	case r.ch <- j:
 	default:
@@ -61,15 +69,24 @@ func (r *recorder) enqueue(j job) {
 	}
 }
 
+var errRecorderClosed = errors.New("recording queue closed")
+
 // flush waits until every job queued before it is written. Unlike
 // enqueue it blocks, so only tests and shutdown use it.
 func (r *recorder) flush(ctx context.Context) error {
 	done := make(chan struct{})
+	r.mu.RLock()
+	if r.closed {
+		r.mu.RUnlock()
+		return errRecorderClosed
+	}
 	select {
 	case r.ch <- job{done: done}:
 	case <-ctx.Done():
+		r.mu.RUnlock()
 		return ctx.Err()
 	}
+	r.mu.RUnlock()
 	select {
 	case <-done:
 		return nil
@@ -80,7 +97,12 @@ func (r *recorder) flush(ctx context.Context) error {
 
 // close stops accepting jobs and waits for the queue to drain, or for ctx.
 func (r *recorder) close(ctx context.Context) error {
-	r.once.Do(func() { close(r.ch) })
+	r.mu.Lock()
+	if !r.closed {
+		r.closed = true
+		close(r.ch)
+	}
+	r.mu.Unlock()
 	select {
 	case <-r.done:
 		return nil

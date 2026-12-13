@@ -151,7 +151,7 @@ Each takes `--json` to print the exact result the model would get.
 
 Sijill reads `~/.config/sijill/sijill.yaml` if it exists. `--config <file>` or `SIJILL_CONFIG=<file>` names another file, which must then exist. Unknown keys are errors, so a typo doesn't fall back to a default silently.
 
-Every key can also be set by an environment variable: `SIJILL_` plus the key path in upper case, joined by underscores. `proxy.upstream` is `SIJILL_PROXY_UPSTREAM`, and `proxy.budget.max_calls` is `SIJILL_PROXY_BUDGET_MAX_CALLS`. A list takes comma-separated values, so `scrub.extra_patterns` is `SIJILL_SCRUB_EXTRA_PATTERNS`, though a pattern containing a comma has to go in the file. Environment variables win over the file.
+Every key can also be set by an environment variable: `SIJILL_` plus the key path in upper case, joined by underscores. `proxy.upstream` is `SIJILL_PROXY_UPSTREAM`, and `proxy.budget.max_calls` is `SIJILL_PROXY_BUDGET_MAX_CALLS`. A list, such as `scrub.extra_patterns` (`SIJILL_SCRUB_EXTRA_PATTERNS`), takes a YAML list (`["a", "b"]`) or one item per line. Commas don't separate items, since a pattern can contain one. Environment variables win over the file.
 
 `serve` and the CLI commands read the same config, so they open the same store. The store path is, in order: `SIJILL_STORE_PATH`, `store.path` from the file, `$XDG_DATA_HOME/sijill/sijill.db`, then `~/.local/share/sijill/sijill.db`. Each CLI command's `--db` flag overrides all of these.
 
@@ -203,7 +203,7 @@ telemetry:
 
 ### Budgets and context size
 
-All tool results go into the model's context, on top of the conversation, the tool definitions and the answer. The budget is counted with Sijill's own token estimate, which runs low against Qwen's tokenizer, and it doesn't know the server's context size. In the eval, the default 12,000 with a 16k context overflowed 4 times in about 900 runs. Leave headroom: a result budget of about half the context is a reasonable start, so 8,000 for 16k and 4,000 for 8k. If a turn overflows, the model server returns an error that Sijill passes back to the client.
+All tool results go into the model's context, on top of the conversation, the tool definitions and the answer. A result that would take the turn past the budget is refused with a hint to ask for less, so the total stays within it. The budget is counted with Sijill's own token estimate, which runs low against Qwen's tokenizer, and it doesn't know the server's context size. In the eval, the default 12,000 with a 16k context overflowed 4 times in about 900 runs. Leave headroom: a result budget of about half the context is a reasonable start, so 8,000 for 16k and 4,000 for 8k. If a turn overflows, the model server returns an error that Sijill passes back to the client.
 
 Small models sometimes keep calling tools without making progress, so `max_calls` also bounds latency: each call is another model round.
 

@@ -6,8 +6,8 @@ BIN                   := $(CURDIR)/bin
 GOLANGCI_LINT         := $(BIN)/golangci-lint
 
 # The release version: the exact tag on HEAD, else <last tag>-<n>-g<sha>,
-# else 0.1.0-dev-<sha>. A leading "v" is dropped. Override with VERSION=...
-VERSION ?= $(patsubst v%,%,$(shell git describe --tags --match 'v*' 2>/dev/null || echo 0.1.0-dev-$$(git rev-parse --short HEAD)))
+# else 0.2.0-dev-<sha>. A leading "v" is dropped. Override with VERSION=...
+VERSION ?= $(patsubst v%,%,$(shell git describe --tags --match 'v*' 2>/dev/null || echo 0.2.0-dev-$$(git rev-parse --short HEAD)))
 # -trimpath and an empty build id keep the binary free of local paths and
 # reproducible; -X sets the version that memory_describe and `sijill version` report.
 LDFLAGS := -s -w -buildid= -X github.com/MahmoudDolah/sijill.Version=$(VERSION)

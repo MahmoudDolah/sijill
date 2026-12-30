@@ -30,6 +30,10 @@ type chainWrite struct {
 	session string
 	from    int
 	hashes  []string
+	// dropped is the number of chain messages the turn's compaction marker
+	// reports as dropped. If the write is lost, the marker is too, and the
+	// next request has to report them (chains.forgetLocked).
+	dropped int
 }
 
 // recorder writes through a bounded queue on one goroutine, so recording
@@ -43,8 +47,10 @@ type recorder struct {
 	done    chan struct{}
 	mu      sync.RWMutex // held for reading while sending on ch, for writing to close it
 	closed  bool
-	// lost is called when a job could not be written, so the in-memory
-	// chains stop claiming its messages and the next request records them.
+	// lost is called, on the writer goroutine, when a job could not be
+	// written, so the in-memory chains stop claiming its messages and the
+	// next request records them. Jobs that enqueue drops are not passed to
+	// it: enqueue's caller handles those.
 	lost func(chains []chainWrite)
 }
 
@@ -55,20 +61,25 @@ func newRecorder(st Store, size int, log *slog.Logger, lost func([]chainWrite)) 
 }
 
 // enqueue adds a job without blocking. A full or closed queue drops the
-// job, logs it and counts it.
-func (r *recorder) enqueue(j job) {
+// job, logs it, counts it and returns false; the caller must then take the
+// job's messages back out of the chains. enqueue does not call lost for
+// that, because chains.commit calls it with the chains' lock held.
+func (r *recorder) enqueue(j job) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if r.closed { // a turn that outlived shutdown's grace period
 		r.dropped.Add(1)
 		r.log.Error("recording queue closed; dropped a write", "events", len(j.events), "dropped_total", r.dropped.Load())
-		return
+		return false
 	}
 	select {
 	case r.ch <- j:
+		return true
 	default:
 		r.dropped.Add(1)
-		r.log.Error("recording queue full; dropped a write", "events", len(j.events), "dropped_total", r.dropped.Load())
+		r.log.Error("recording queue full; the turn is recorded again with the next request",
+			"events", len(j.events), "dropped_total", r.dropped.Load())
+		return false
 	}
 }
 

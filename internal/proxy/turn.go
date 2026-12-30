@@ -55,10 +55,11 @@ func (t *turn) commit() {
 		all.chains = append(all.chains, j.chains...)
 	}
 	t.held = nil
-	t.s.chains.commit(t.session, t.slot, all, func(j job) {
-		if len(j.events) > 0 || len(j.chains) > 0 {
-			t.s.rec.enqueue(j)
+	t.s.chains.commit(t.session, t.slot, all, func(j job) bool {
+		if len(j.events) == 0 && len(j.chains) == 0 {
+			return true // nothing to record
 		}
+		return t.s.rec.enqueue(j)
 	})
 }
 
@@ -97,18 +98,20 @@ func (t *turn) identify() {
 // identify has already claimed them in the in-memory chain.
 func (t *turn) recordRequest() {
 	var evs []pendingEvent
+	dropped := 0
 	if t.isNew {
 		evs = append(evs, sessionStartEvent(t.session, t.received))
 	}
 	o := eventOpts{session: t.session, ts: t.received}
 	if t.diverged {
-		evs = append(evs, compactionEvent(t.session, t.received, t.matched, t.stored-t.matched))
+		dropped = t.stored - t.matched
+		evs = append(evs, compactionEvent(t.session, t.received, t.matched, dropped))
 		o.attrs = map[string]any{"sijill.replayed": true}
 	}
 	for _, m := range t.msgs[t.matched:] {
 		evs = append(evs, messageEvents(m, o)...)
 	}
-	t.hold(job{events: evs, chains: []chainWrite{{session: t.session, from: t.matched, hashes: t.hashes[t.matched:]}}})
+	t.hold(job{events: evs, chains: []chainWrite{{session: t.session, from: t.matched, hashes: t.hashes[t.matched:], dropped: dropped}}})
 }
 
 // prepare decides on tool injection (§8.1.4) and returns the messages to
@@ -369,7 +372,7 @@ func (t *turn) recordResponse(am message, model string) {
 	if n := len(t.hashes); n > 0 {
 		prev = t.hashes[n-1]
 	}
-	from, hashes := t.s.chains.extend(t.session, t.hashes, chainHashes(prev, []message{am}))
+	from, hashes := t.s.chains.extend(t.session, t.slot, t.hashes, chainHashes(prev, []message{am}))
 	t.hold(job{events: messageEvents(am, o), chains: []chainWrite{{session: t.session, from: from, hashes: hashes}}})
 }
 

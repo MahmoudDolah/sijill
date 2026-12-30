@@ -110,7 +110,7 @@ Session summaries ([`summaries.go`](../internal/projector/summaries.go)) work pe
 
 - **One writer.** The store has a single write connection, and each transaction takes SQLite's write lock at the start. Appends, redactions and projector batches therefore run one at a time. This is also what makes `seq` numbering safe.
 - **Readers don't wait for the writer.** The store runs in WAL mode, so reads see the last committed state while a write is in progress.
-- **Recording never blocks a client.** Turns go into a bounded queue (`proxy.queue_size`) that one goroutine drains. If the queue is full, the turn is dropped and counted.
+- **Recording never blocks a client.** Turns go into a bounded queue (`proxy.queue_size`) that one goroutine drains. If the queue is full, the turn is dropped and counted, and its messages are recorded with the conversation's next request.
 - **Turns of one session are written in the order they claimed its chain.** A turn that finishes early waits in memory for the earlier one. Its client has already been answered.
 - **Several processes can share a store.** SQLite's lock serializes their writes, and the projector re-reads its watermark in each transaction.
 
@@ -129,8 +129,7 @@ The rule is that a memory problem must not stop the user's request (SPEC invaria
 | The model server is unreachable | The client gets a 502, or an error event if the stream has already started. |
 | The model server returns an error on the first round | The client gets it unchanged. |
 | The model server hangs | The request waits until the client gives up. There is no upstream timeout yet. |
-| A write fails | `failed_writes` goes up and the turn's chain claim is undone, so the conversation's next request records those messages again. |
-| The recording queue is full | `dropped_writes` goes up. The chain claim is **not** undone, so later requests skip those messages while `serve` keeps running. |
+| A turn's write fails, or the recording queue is full | `failed_writes` or `dropped_writes` goes up and the turn's chain claim is undone, so the conversation's next request records those messages again. That includes the turn's response if the client sends it back, as chat clients do. Its internal memory calls are lost. If the lost turn had diverged, the next request also writes the missing `compaction_marker`. |
 | The projector fails | It logs the error and tries again on its next run. L0 and L1 go stale; search and read still work. |
 | A summary fails | That session is retried after 10 minutes. The projection's `lag` stays above 0 until it succeeds. |
 

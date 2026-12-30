@@ -2,6 +2,13 @@
 
 Changes to the `sijill` binary. Changes to the specification are in [`spec/CHANGELOG.md`](spec/CHANGELOG.md).
 
+## Unreleased
+
+### Fixed
+
+- A turn dropped because the recording queue was full is recorded with the conversation's next request, as a failed write already was. Before, its messages were never recorded while `serve` kept running. The same holds when another request of the conversation was in flight at the time.
+- If a dropped or failed turn was one where the client had rewritten its history, the next request writes the missing `compaction_marker` and flags the replayed messages.
+
 ## 0.1.0 — 2026-12-12
 
 First release, built for Linux, macOS and Windows (amd64 and arm64) with no cgo. Archives and `SHA256SUMS` are attached to the GitHub release; the container image is `ghcr.io/mahmouddolah/sijill:0.1.0`.

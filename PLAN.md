@@ -1,4 +1,6 @@
-# Build plan — Sijill v0.1
+# Build plan — Sijill
+
+M0–M8 built v0.1 and are done. What comes after is under [Next](#next).
 
 Work top to bottom. Each milestone ends with its acceptance criteria passing in `make test` (and `make lint`). Section numbers refer to `spec/SPEC.md`.
 
@@ -84,10 +86,31 @@ Work top to bottom. Each milestone ends with its acceptance criteria passing in 
 
 **Done when:** a rebuild with an unchanged prompt and model makes zero model calls, and A4 numbers exist.
 
+## Next
+
+v0.1.0 was released on 2026-12-12 with M0–M8 and the P0 and P1 items of the [M0–M8 review](docs/reviews/2026-12-m0-m8-review.md). The items below are not scheduled as milestones yet.
+
+**Planned for v0.2**
+
+- [ ] MCP server adapter (§8.2).
+
+**Eval**
+
+- [ ] Full LongMemEval-S re-run after the self-retrieval fix, with its per-question records committed. The first re-run's records were lost (`eval/results/README.md`).
+- [ ] Dogfood re-run after the same fix.
+
+**Open from the review** (its P2 list and low-severity findings)
+
+- [ ] Backups: `sijill backup`, and a copy of the store before a migration.
+- [ ] Observability: metrics on the admin port, or telemetry spans and metrics (§10).
+- [ ] Failure handling: upstream timeouts, a deadline per tool call, giving up on a summary that keeps failing.
+- [ ] A result budget derived from the model's context size.
+- [ ] More secret patterns (Hugging Face, GitLab, npm and PyPI tokens, credentials in URLs).
+- [ ] Remove the driver spike and its `mattn/go-sqlite3` dependency.
+
 ## Later
 
-- MCP server adapter (§8.2); `SKILL.md` for shell agents.
-- OTLP receiver; telemetry spans and metrics (§10).
+- OTLP receiver.
 - `/v1/responses` and Anthropic `/v1/messages` front-ends.
 - Embedding search extension and ablation A5.
 - BEAM and LongMemEval-M; Codex importer.

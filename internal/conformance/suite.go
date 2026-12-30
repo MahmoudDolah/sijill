@@ -1,8 +1,8 @@
 // Package conformance is the Sijill store conformance suite (SPEC §13). Run
 // it from a test with a Backend constructor; sqlite_test.go runs it against
-// the reference store. M1 covers event schema, immutability, ordering,
-// idempotency, truncation and redaction; M2 adds search, read, query safety,
-// views and errors, exercised through the tool layer. M6 adds staleness.
+// the reference store. It covers event schema, immutability, ordering,
+// idempotency, truncation and redaction; search, read, query safety, views
+// and errors, exercised through the tool layer; and staleness.
 package conformance
 
 import (
@@ -27,7 +27,7 @@ type Store interface {
 // Backend is a store under test plus a raw read-write handle to its
 // database. The handle is for checks that are about storage itself: that
 // the triggers reject UPDATE and DELETE, that FTS rows disappear, and to seed
-// derived rows the projector (M6) will write later.
+// derived rows as the projector would write them.
 type Backend struct {
 	Store Store
 	DB    *sql.DB

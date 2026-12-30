@@ -80,3 +80,5 @@ Use **`modernc.org/sqlite`**.
 - `sqlguard` must also reject CTEs named `v_*` (amended §5.1) before preparing a statement.
 - CI builds with `CGO_ENABLED=0` to keep the binary cgo-free.
 - The spike package, and with it the `mattn/go-sqlite3` test dependency, is deleted once `internal/store` and `internal/sqlguard` cover the same checks (by the end of M2).
+
+**Update, 2026-12-30:** the spike package and the `mattn/go-sqlite3` dependency are still in the repository. Only the spike's tests use them, so mattn is not in the binary. Removing them is listed in `PLAN.md`.

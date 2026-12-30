@@ -1,8 +1,14 @@
 # Spec changelog
 
-## 0.1.0-draft — 2026-12-06
+## Unreleased
 
 - §8.1.3: a turn dropped because the recording queue is full is taken back out of the in-memory chain, as a failed write already was, so the next request records it. A turn in flight that had matched a lost turn's messages no longer updates the chain. Before, the chain kept claiming the messages of a dropped turn, or got them back from an overlapping turn, and they were never recorded while the proxy ran. If the lost turn had diverged, the next request writes its `compaction_marker`; before, the marker was missing.
+
+- §8.3: `sijill project` names the projections to rebuild with `--projection`, as the CLI always has. The table showed `--rebuild <projection>`, which the CLI rejects.
+
+## 0.1.0-draft — 2026-12-06 to 2026-12-12
+
+The spec as implemented by `sijill` 0.1.0, newest changes first.
 
 - §8.3, §12: `sijill config check` prints every key's effective value and source and fails on invalid values, unknown keys and unknown `SIJILL_*` variables, which `serve` now warns about. Unknown file keys were already errors; a misspelled variable was silently ignored.
 

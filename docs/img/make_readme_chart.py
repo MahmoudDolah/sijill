@@ -1,20 +1,21 @@
 """Draw docs/img/memory-vs-no-memory.svg for the README.
 
-The numbers are copied from eval/results/README.md (A0 = no memory, A1 = memory
-tools; judge prompt v2). Update them here and re-run when the results change:
+The numbers are copied from eval/results/README.md (judge prompt v2). Accuracy is
+the LongMemEval-S re-run after the self-retrieval fix: A0 = no memory, A3 = the
+default config (memory tools + projector + L0). Latency is from the earlier run
+(A0 against A1, memory tools), the only one with latency records. Update the
+numbers here and re-run when the results change:
 
     python3 docs/img/make_readme_chart.py
 """
 
 from pathlib import Path
 
-ACCURACY = [  # (label line 1, label line 2, A0 %, A1 %)
-    ("LongMemEval", "Qwen3-4B", 16.7, 25.0),
-    ("LongMemEval", "Qwen3-8B", 16.7, 30.0),
-    ("Dogfood", "Qwen3-4B", 18.9, 28.8),
-    ("Dogfood", "Qwen3-8B", 11.3, 20.8),
+ACCURACY = [  # (label line 1, label line 2, A0 %, A3 %), LongMemEval-S, after the fix
+    ("LongMemEval", "Qwen3-4B", 16.7, 28.8),
+    ("LongMemEval", "Qwen3-8B", 16.7, 35.6),
 ]
-LATENCY = [  # median seconds per answer, Qwen3-8B
+LATENCY = [  # median seconds per answer, Qwen3-8B, A0 against A1, earlier run
     ("LongMemEval", "Qwen3-8B", 23.0, 9.3),
     ("Dogfood", "Qwen3-8B", 40.9, 8.0),
 ]
@@ -51,7 +52,7 @@ def panel(x0, width, title, subtitle, rows, ymax, ticks, fmt):
                 f'<path class="{cls}" d="M{bx:.1f},{BOTTOM} V{top + r:.1f} '
                 f"Q{bx:.1f},{top:.1f} {bx + r:.1f},{top:.1f} H{bx + BAR - r:.1f} "
                 f'Q{bx + BAR:.1f},{top:.1f} {bx + BAR:.1f},{top + r:.1f} V{BOTTOM} Z">'
-                f"<title>{l1}, {l2}, {'no memory' if j == 0 else 'Sijill memory tools'}: {fmt(v)}</title></path>"
+                f"<title>{l1}, {l2}, {'no memory' if j == 0 else 'Sijill'}: {fmt(v)}</title></path>"
             )
             out.append(
                 f'<text x="{bx + BAR / 2:.1f}" y="{top - 6:.1f}" class="v" text-anchor="middle">{fmt(v)}</text>'
@@ -68,8 +69,8 @@ def main():
         'font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" '
         'role="img" aria-labelledby="ttl desc">',
         "<title id=\"ttl\">Answer accuracy and latency with and without Sijill</title>",
-        '<desc id="desc">Accuracy, no memory vs memory tools: LongMemEval 4B 16.7 vs 25.0 percent, '
-        "8B 16.7 vs 30.0; dogfood 4B 18.9 vs 28.8, 8B 11.3 vs 20.8. Median latency for 8B: "
+        '<desc id="desc">LongMemEval-S accuracy, no memory vs the default Sijill config: 4B 16.7 vs 28.8 percent, '
+        "8B 16.7 vs 35.6. Median time per answer for 8B, no memory vs memory tools, earlier run: "
         "LongMemEval 23.0 vs 9.3 seconds, dogfood 40.9 vs 8.0.</desc>",
         "<style>",
         ".t{font-size:15px;font-weight:600;fill:#191919}.s,.a{font-size:12px;fill:#666}"
@@ -82,15 +83,15 @@ def main():
         '<rect x="0" y="8" width="12" height="12" rx="2" class="b0"/>',
         '<text x="18" y="18" class="a">No memory (newest history that fits in 16k context)</text>',
         '<rect x="360" y="8" width="12" height="12" rx="2" class="b1"/>',
-        '<text x="378" y="18" class="a">Sijill memory tools</text>',
+        '<text x="378" y="18" class="a">With Sijill</text>',
     ]
-    parts += panel(0, 470, "Answer accuracy", "Higher is better", ACCURACY, 35, [0, 10, 20, 30],
+    parts += panel(0, 400, "Answer accuracy, LongMemEval-S", "Higher is better · default config", ACCURACY, 40, [0, 10, 20, 30, 40],
                    lambda v: f"{v:g}%")
-    parts += panel(540, 280, "Median time per answer", "Lower is better", LATENCY, 45, [0, 15, 30, 45],
+    parts += panel(470, 350, "Median time per answer, Qwen3-8B", "Lower is better · memory tools only, earlier run", LATENCY, 45, [0, 15, 30, 45],
                    lambda v: f"{v:g} s")
     parts.append(
         f'<text x="0" y="{H - 8}" class="a">Local Qwen3 models (Q4_K_M) on llama.cpp; '
-        "LongMemEval-S, 60 questions; dogfood, 53 questions. Judge: Qwen3-8B. See eval/results.</text>"
+        "LongMemEval-S, 60 questions; dogfood, 53 questions. Judge: Qwen3-8B. Details in eval/results.</text>"
     )
     parts.append("</svg>")
     out = Path(__file__).with_name("memory-vs-no-memory.svg")

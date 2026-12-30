@@ -2,6 +2,39 @@
 
 These are the first numbers from the harness: ablations A0–A4 (SPEC §14.2) on two small open models. They are a baseline to measure later changes against. With the corrected judge (prompt version 2, below), memory tools beat the no-memory baseline in every comparison: by 13 points for 8B on LongMemEval and 8 for 4B. The 8B gain is close to significant on 60 questions; the 4B gain is not. Session summaries (A4, M8) do not add to that yet.
 
+**Update:** a LongMemEval re-run after the self-retrieval fix (#9) put every memory ablation higher, and memory now beats A0 significantly on 8B (35.6% against 16.7%, p = 0.013). See the next section. Everything after it describes the original, pre-fix runs.
+
+## LongMemEval-S after the self-retrieval fix (aggregates only)
+
+The first runs had a proxy bug: the memory tools could find the question being asked (point 4 under "What we learned"). PR #9 fixed it. We re-ran A0–A4 on LongMemEval-S with the same 60 questions, models, budgets and judge (Qwen3-8B, prompt version 2), at git SHA `ffc3926`.
+
+**The per-question records from this re-run were lost** when the scratch folder holding them was cleared, before they were committed. Only the aggregates below survive, copied from the run's summary. The `.jsonl` and `.md` files in this folder are still the pre-fix runs. A full re-run, committed here with its records, is planned.
+
+A0 scored exactly what it did before, so the setup didn't change. No answer quoted the question back, against 3–12 per memory ablation before.
+
+| Ablation | 4B before → after | 8B before → after |
+|---|---|---|
+| A0: no memory | 16.7 → 16.7% | 16.7 → 16.7% |
+| A1: memory tools | 25.0 → 26.7% | 30.0 → 30.5% |
+| A2: + projector (L1) | 21.7 → 28.3% | 28.1 → **35.6%** |
+| A3: + L0 injection (the default config) | 23.7 → 28.8% | 25.0 → **35.6%** |
+| A4: + session summaries | 20.7 → 25.9% | 27.1 → **35.0%** |
+
+Paired against A0, question by question (exact sign test, errors counted as wrong):
+
+| | 4B: gained / lost | 4B p | 8B: gained / lost | 8B p |
+|---|---|---|---|---|
+| A1 | 9 / 3 | 0.15 | 12 / 4 | 0.077 |
+| A2 | 10 / 3 | 0.09 | 14 / 3 | **0.013** |
+| A3 | 11 / 4 | 0.12 | 15 / 4 | **0.019** |
+| A4 | 10 / 5 | 0.30 | 14 / 3 | **0.013** |
+
+- **The projector ablations gained most** (A2–A4, 5–10 points). Before the fix, a session's title was often the question itself, so the scent index pointed at the wrong session.
+- **Still weak:** multi-session questions (8B went from 1 to 2 of 10), and preference questions (about 0). Summaries (A4) still don't beat A3.
+- **Before against after,** no single ablation's change is significant (best p = 0.11), but all of them moved up.
+- **Errors:** 3 per model, the same kinds as before. On 4B, one question hit malformed `memory_query` JSON in A3 and A4, and one A4 question timed out waiting for the projector. On 8B, 3 runs over 2 questions overflowed the context.
+- **Not re-run:** the dogfood set. Its numbers below are pre-fix.
+
 ## Setup
 
 - **Models:** Qwen3-4B and Qwen3-8B, Q4_K_M GGUFs from the official Qwen repos, served by llama.cpp (`server-vulkan` image) on one 8 GB AMD RX 6600.

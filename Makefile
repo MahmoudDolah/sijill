@@ -25,10 +25,9 @@ test:
 lint: $(GOLANGCI_LINT)
 	$(GOLANGCI_LINT) run
 
-# The conformance suite (SPEC §13) arrives in M1 under internal/conformance.
+# The conformance suite (SPEC §13).
 conformance:
-	@if [ -d internal/conformance ]; then go test -race ./internal/conformance/...; \
-	else echo "conformance: no suite yet (internal/conformance arrives in M1)"; fi
+	go test -race ./internal/conformance/...
 
 # M0 driver spike, both candidates. mattn needs cgo and the sqlite_fts5 tag.
 spike:

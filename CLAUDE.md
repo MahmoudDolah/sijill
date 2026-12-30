@@ -6,6 +6,7 @@ Sijill is an open, model-agnostic memory layer for LLM agents: every turn goes i
 
 - `spec/SPEC.md` is normative. Read the relevant section before implementing anything.
 - `spec/schemas/event.schema.json`, `spec/schemas/tools.schema.json` and `spec/schemas/sqlite.sql` are part of the spec. Embed them in the binary (`embed.FS`) and use them directly: validate ingest against the event schema, build tool definitions from `x-sijill-tools`. `sqlite.sql` is the full current schema; the store applies frozen migrations from `internal/store/migrations/` (0001 is the first `sqlite.sql`), and a test checks they build exactly `sqlite.sql`. A schema change edits `sqlite.sql` and adds the next migration in the same change.
+- `docs/architecture.md` explains how the code implements the spec: packages, request flow, concurrency, failure handling. Update it when a change makes it wrong.
 - `PLAN.md` is the build order. Work one milestone at a time and tick its boxes when its acceptance criteria pass.
 - If implementation shows the spec is wrong or unclear, change `SPEC.md` (and schemas) in the same change and add a line to `spec/CHANGELOG.md`. Never let code and spec silently disagree.
 
@@ -33,21 +34,26 @@ Sijill is an open, model-agnostic memory layer for LLM agents: every turn goes i
 ## Repo layout
 
 ```
-cmd/sijill/              main, subcommands (serve, describe, search, read, query, import, redact, project, doctor)
+cmd/sijill/              main, subcommands (serve, describe, search, read, query, import, redact, project, doctor, config, skill, version)
+schemas.go, skill.go     embed spec/schemas and SKILL.md in the binary
+internal/config/         sijill.yaml, SIJILL_* overrides, `sijill config check`
 internal/store/          SQLite open/pragmas, migrations, Append, Redact, blobs, startup capability checks
 internal/scrub/          secret patterns applied before writes
 internal/search/         FTS query sanitizer, ranking, snippets
 internal/sqlguard/       read-only connection, single-statement check, authorizer, timeout, caps
 internal/tools/          the four tools: input validation, execution, output shaping, errors, budgets
 internal/proxy/          OpenAI-compatible proxy: sessions, recording, injection, tool loop, streaming
+internal/llm/            chat-completions client for model-derived projections
 internal/projector/      watermarks, generations, entity extractors, L0 rules, summaries
 internal/importers/      claudecode/ (then codex/)
 internal/conformance/    conformance suite (SPEC §13), runs against the store interface
-internal/telemetry/      OTel setup (optional)
-spec/                    SPEC.md, schemas/, CHANGELOG.md
+spec/                    SPEC.md, schemas/, checks/, CHANGELOG.md
 eval/                    Python harness
 testdata/                fixtures (recorded transcripts, upstream responses, golden outputs)
+scripts/                 release build (dist.sh)
+docs/                    architecture.md, local-llm.md (user guide)
 docs/decisions/          short ADRs
+docs/reviews/            dated reviews; a snapshot, not current state
 ```
 
 ## Conventions
@@ -63,7 +69,13 @@ docs/decisions/          short ADRs
 
 ## Commands
 
-Create a `Makefile` with: `make build`, `make test` (`go test -race ./...`), `make lint` (`golangci-lint run`), `make conformance`, `make eval` (delegates to `eval/`).
+- `make build`: `bin/sijill`, without cgo.
+- `make test` (`go test -race ./...`), `make lint` (`golangci-lint run`), `make conformance`.
+- `make spec-check`: the Python checks in `spec/checks/`. Run it after changing the spec or schemas.
+- `make eval`: the eval harness's own tests. `make -C eval ablate` reproduces results.
+- `make vuln`: `govulncheck`. `make dist` and `make dist-check`: release archives, and that they are reproducible.
+
+CI runs `make test`, `make lint`, `make spec-check`, `make eval`, `make vuln` and `make dist-check` or their equivalents. The conformance suite is part of `make test`.
 
 ## Working with the author's data
 

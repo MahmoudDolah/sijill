@@ -367,14 +367,14 @@ These have OpenAI-compatible endpoints with tool calls. The project hasn't teste
 
 ## What to expect
 
-These are early numbers from [`eval/results/`](../eval/results/README.md): 60 LongMemEval-S questions and 53 questions about the author's own coding sessions, with Qwen3 Q4_K_M models on llama.cpp and the settings above. They were measured before a fix that stops the memory tools from finding the question being answered, which sometimes led the model to quote the question back as a memory. A re-run with the fix is in progress, and these numbers will be updated.
+These are early numbers from [`eval/results/`](../eval/results/README.md), with Qwen3 Q4_K_M models on llama.cpp and the settings above. The accuracy numbers are from 60 LongMemEval-S questions, re-run after a fix that stops the memory tools from finding the question being answered. That re-run's per-question records were lost, so only its totals are published. The points marked *earlier run* were measured before the fix.
 
-- **Memory helps, mostly the 8B model.** On LongMemEval, 8B went from 17% correct with the newest history stuffed into its context to 30% with the memory tools. 4B went from 17% to 25%, which is within noise on 60 questions.
-- **It's faster.** Median latency was 1.5–5× lower than putting history in the context, because the model reads a few relevant events instead of 16k tokens.
-- **Small models don't always look.** Neither model called the tools for questions about the user's preferences ("what would I like…"); they gave generic advice instead. As in [step 5](#5-check-that-memory-works), questions that point at past conversations work better.
-- **4B struggles with SQL.** It often wrote `memory_query` SQL against views that don't exist until it ran out of calls.
-- **One session at a time.** On questions whose answer is spread over several sessions, both models found one session and stopped.
-- **Summaries didn't help yet.** Turning on session summaries made no measurable difference in these runs.
+- **Memory helps, mostly the 8B model.** With Sijill's default setup, 8B went from 17% correct with the newest history stuffed into its context to 36%. 4B went from 17% to 29%, which is within noise on 60 questions.
+- **It's faster** (*earlier run*). Median latency with the memory tools alone was 1.5–5× lower than putting history in the context, because the model reads a few relevant events instead of 16k tokens.
+- **Small models don't always look.** Questions about the user's preferences ("what would I like…") still score about 0. In the earlier run, neither model called the tools for them and gave generic advice instead. As in [step 5](#5-check-that-memory-works), questions that point at past conversations work better.
+- **4B struggles with SQL** (*earlier run*). It often wrote `memory_query` SQL against views that don't exist until it ran out of calls.
+- **One session at a time.** Questions whose answer is spread over several sessions are still weak: 8B got 2 of 10. The models tend to find one session and stop.
+- **Summaries didn't help yet.** Turning on session summaries scored no better than the default setup.
 
 An 8B model is a better starting point than a 4B one.
 

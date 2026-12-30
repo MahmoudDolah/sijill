@@ -1,6 +1,12 @@
 # Spec changelog
 
-## 0.1.0-draft — 2026-12-06
+## Unreleased
+
+- §8.3: `sijill project` names the projections to rebuild with `--projection`, as the CLI always has. The table showed `--rebuild <projection>`, which the CLI rejects.
+
+## 0.1.0-draft — 2026-12-06 to 2026-12-12
+
+The spec as implemented by `sijill` 0.1.0, newest changes first.
 
 - §8.3, §12: `sijill config check` prints every key's effective value and source and fails on invalid values, unknown keys and unknown `SIJILL_*` variables, which `serve` now warns about. Unknown file keys were already errors; a misspelled variable was silently ignored.
 

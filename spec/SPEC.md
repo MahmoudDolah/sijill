@@ -464,7 +464,7 @@ Exposes the four tools over MCP (stdio and Streamable HTTP), targeting the curre
 | `sijill describe` / `search` / `read` / `query` | The four tools, JSON in and out (`--json`) or human-readable. |
 | `sijill import claude-code [path]` | Import transcripts. |
 | `sijill redact --event <id> \| --session <id> \| --before <ts> \| --after <ts> [--dry-run] [--yes] [--vacuum]` | Redaction (§11.2). Lists the targets and asks for confirmation before writing unless `--yes`; `--dry-run` only lists them; `--vacuum` compacts the file afterwards (alone, it only compacts). Never exposed as a model tool. |
-| `sijill project [--rebuild <projection>]` | Run the projector once, or force a full rebuild. |
+| `sijill project [--rebuild [--projection <name>]...]` | Run the projector once, or force a full rebuild of every projection or only the named ones. |
 | `sijill doctor` | Check FTS5/JSON support, schema version, integrity, projection status. |
 | `sijill config check` | Print the effective configuration with each value's source, and what is wrong with it (§12). |
 | `sijill skill` | Print `SKILL.md`. |

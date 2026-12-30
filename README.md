@@ -13,14 +13,14 @@ Status: specification draft 0.1. Everything in v0.1 except telemetry export is i
 
 ## Does it help?
 
-![Accuracy and median time per answer, without memory and with Sijill's memory tools](docs/img/memory-vs-no-memory.svg)
+![Accuracy on LongMemEval-S and median time per answer, without memory and with Sijill](docs/img/memory-vs-no-memory.svg)
 
-On small local models, giving the model Sijill's memory tools instead of the newest history that fits in its context raised accuracy by 8–13 points and cut the median answer time from 23–41 s to 8–9 s for Qwen3-8B. Read these as early numbers:
+On small local models, Sijill's default setup (memory tools, projector and L0 cache) instead of the newest history that fits in the context raised LongMemEval-S accuracy from 16.7% to 35.6% for Qwen3-8B (15 questions gained, 4 lost, p = 0.019) and to 28.8% for Qwen3-4B (p = 0.12, within noise). In an earlier run, the memory tools also cut Qwen3-8B's median answer time from 23–41 s to 8–9 s. Read these as early numbers:
 
-- The samples are small (60 and 53 questions). The clearest gains are Qwen3-8B on LongMemEval (p = 0.057) and on dogfood (p = 0.039 for its best ablation). The 4B differences are within noise.
+- The sample is small: 60 questions, one seed.
 - The judge is Qwen3-8B, not LongMemEval's official GPT-4o judge, so the scores are unofficial.
-- The dogfood questions are about the author's own coding sessions and are private; only the aggregates are published.
-- These runs predate a fix that stopped the memory tools from finding the question being asked. A re-run on the fixed code is in progress.
+- The accuracy numbers come from a re-run after a fix that stopped the memory tools from finding the question being asked. That re-run's per-question records were lost before they were committed; only its aggregates survive, and a full re-run is planned.
+- The latency numbers, and everything on the dogfood set (53 questions about the author's own coding sessions, kept private), come from the earlier run, before that fix.
 
 Details, all ablations and how to reproduce them: [`eval/results/`](eval/results/README.md). The chart is drawn by [`docs/img/make_readme_chart.py`](docs/img/make_readme_chart.py).
 

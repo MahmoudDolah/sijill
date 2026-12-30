@@ -55,10 +55,11 @@ func (t *turn) commit() {
 		all.chains = append(all.chains, j.chains...)
 	}
 	t.held = nil
-	t.s.chains.commit(t.session, t.slot, all, func(j job) {
-		if len(j.events) > 0 || len(j.chains) > 0 {
-			t.s.rec.enqueue(j)
+	t.s.chains.commit(t.session, t.slot, all, func(j job) bool {
+		if len(j.events) == 0 && len(j.chains) == 0 {
+			return true // nothing to record
 		}
+		return t.s.rec.enqueue(j)
 	})
 }
 
@@ -369,7 +370,7 @@ func (t *turn) recordResponse(am message, model string) {
 	if n := len(t.hashes); n > 0 {
 		prev = t.hashes[n-1]
 	}
-	from, hashes := t.s.chains.extend(t.session, t.hashes, chainHashes(prev, []message{am}))
+	from, hashes := t.s.chains.extend(t.session, t.slot, t.hashes, chainHashes(prev, []message{am}))
 	t.hold(job{events: messageEvents(am, o), chains: []chainWrite{{session: t.session, from: from, hashes: hashes}}})
 }
 

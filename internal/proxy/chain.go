@@ -83,8 +83,13 @@ type chains struct {
 
 // slot is a turn's place in its session's recording order.
 type slot struct {
-	j     job
-	ready bool
+	j       job
+	ready   bool
+	matched int // request messages the claim found already in the chain
+	// orphaned is set when some of those matched messages turned out not to
+	// be recorded (forgetLocked). The turn's events are still recorded, but
+	// it no longer touches the chain: that would claim the lost messages again.
+	orphaned bool
 }
 
 func newChains() *chains {
@@ -130,7 +135,7 @@ func (c *chains) claim(hashes []string, header string, minLen int, fresh string)
 		m.session = fresh
 	}
 	c.set(m.session, m.matched, hashes[m.matched:])
-	sl := &slot{}
+	sl := &slot{matched: m.matched}
 	c.pending[m.session] = append(c.pending[m.session], sl)
 	return m, sl
 }
@@ -140,19 +145,29 @@ func (c *chains) claim(hashes []string, header string, minLen int, fresh string)
 // before an earlier overlapping turn of its session waits for it, so the
 // log keeps the order in which the turns claimed the chain (its question
 // before any answer to it). Nothing blocks: the earlier turn queues both.
-func (c *chains) commit(session string, sl *slot, j job, queue func(job)) {
+//
+// queue reports whether it took the job. It runs with c.mu held, so it must
+// neither block nor call back into c; commit itself forgets a job that was
+// not taken, before any later turn can match its messages.
+func (c *chains) commit(session string, sl *slot, j job, queue func(job) bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	sl.j, sl.ready = j, true
 	q := c.pending[session]
 	for len(q) > 0 && q[0].ready {
-		queue(q[0].j)
+		head := q[0]
 		q = q[1:]
-	}
-	if len(q) == 0 {
-		delete(c.pending, session) // keep the map to sessions with turns in flight
-	} else {
-		c.pending[session] = q
+		if len(q) == 0 {
+			delete(c.pending, session) // keep the map to sessions with turns in flight
+		} else {
+			c.pending[session] = q
+		}
+		if head.orphaned {
+			head.j.chains = nil
+		}
+		if !queue(head.j) {
+			c.forgetLocked(head.j.chains)
+		}
 	}
 }
 
@@ -200,10 +215,14 @@ func (c *chains) set(session string, from int, hashes []string) {
 // the chain changed from and the hashes from there on, to persist.
 // Usually the stored chain still starts with base and only next is new;
 // if an overlapping request replaced it meanwhile, the response's
-// conversation, being the latest to finish, becomes the chain.
-func (c *chains) extend(session string, base, next []string) (int, []string) {
+// conversation, being the latest to finish, becomes the chain. An orphaned
+// turn changes nothing (commit also discards its chain updates).
+func (c *chains) extend(session string, sl *slot, base, next []string) (int, []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if sl.orphaned {
+		return len(c.bySession[session]), nil
+	}
 	stored := c.bySession[session]
 	p := 0
 	for p < len(stored) && p < len(base) && stored[p] == base[p] {
@@ -214,17 +233,31 @@ func (c *chains) extend(session string, base, next []string) (int, []string) {
 	return p, full[p:]
 }
 
-// forget undoes chain claims whose recording failed: each session's chain
-// is cut back to where the failed write started, so the next request
-// matches less and records those messages again. A later turn of the same
-// session that was written may then be recorded twice; that is the price
-// of never losing one.
+// forget undoes chain claims whose recording was lost (dropped or failed):
+// each session's chain is cut back to where the lost write started, so the
+// next request matches less and records those messages again. A later turn
+// of the same session that was written may then be recorded twice; that is
+// the price of never losing one.
 func (c *chains) forget(writes []chainWrite) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.forgetLocked(writes)
+}
+
+// forgetLocked is forget for a caller that holds c.mu. Turns still in
+// flight that matched any of the lost messages are orphaned, so they do
+// not put those messages back into the chain when they finish.
+func (c *chains) forgetLocked(writes []chainWrite) {
 	for _, w := range writes {
-		if h := c.bySession[w.session]; len(h) > w.from {
+		if h := c.bySession[w.session]; w.from == 0 {
+			delete(c.bySession, w.session) // nothing left: a session named by the client starts over
+		} else if len(h) > w.from {
 			c.bySession[w.session] = h[:w.from] // the index may still name the session for cut hashes; find checks bySession
+		}
+		for _, sl := range c.pending[w.session] {
+			if sl.matched > w.from {
+				sl.orphaned = true
+			}
 		}
 	}
 }

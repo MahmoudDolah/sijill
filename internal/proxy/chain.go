@@ -79,6 +79,11 @@ type chains struct {
 	// pending holds, per session, the turns that claimed its chain and whose
 	// recording is not queued yet, in claim order; see claim and commit.
 	pending map[string][]*slot
+	// unmarked holds, per session, how many messages after its chain a lost
+	// turn had dropped: the compaction marker saying so was lost with it.
+	// The session's next claim counts them as stored, so it diverges and
+	// writes the marker.
+	unmarked map[string]int
 }
 
 // slot is a turn's place in its session's recording order.
@@ -86,6 +91,7 @@ type slot struct {
 	j       job
 	ready   bool
 	matched int // request messages the claim found already in the chain
+	stored  int // length of the chain at the claim (match.stored)
 	// orphaned is set when some of those matched messages turned out not to
 	// be recorded (forgetLocked). The turn's events are still recorded, but
 	// it no longer touches the chain: that would claim the lost messages again.
@@ -93,7 +99,7 @@ type slot struct {
 }
 
 func newChains() *chains {
-	return &chains{bySession: map[string][]string{}, index: map[string]string{}, pending: map[string][]*slot{}}
+	return &chains{bySession: map[string][]string{}, index: map[string]string{}, pending: map[string][]*slot{}, unmarked: map[string]int{}}
 }
 
 // load fills the index from persisted chains, oldest session first, so the
@@ -114,7 +120,7 @@ func (c *chains) load(persisted []store.Chain) {
 type match struct {
 	session string
 	matched int  // request messages covered by the stored chain
-	stored  int  // length of the stored chain
+	stored  int  // length of the stored chain, with unmarked messages
 	known   bool // the session has a chain
 }
 
@@ -134,8 +140,10 @@ func (c *chains) claim(hashes []string, header string, minLen int, fresh string)
 	if m.session == "" {
 		m.session = fresh
 	}
+	m.stored += c.unmarked[m.session]
+	delete(c.unmarked, m.session) // this turn reports them now
 	c.set(m.session, m.matched, hashes[m.matched:])
-	sl := &slot{matched: m.matched}
+	sl := &slot{matched: m.matched, stored: m.stored}
 	c.pending[m.session] = append(c.pending[m.session], sl)
 	return m, sl
 }
@@ -246,16 +254,24 @@ func (c *chains) forget(writes []chainWrite) {
 
 // forgetLocked is forget for a caller that holds c.mu. Turns still in
 // flight that matched any of the lost messages are orphaned, so they do
-// not put those messages back into the chain when they finish.
+// not put those messages back into the chain when they finish. So is a turn
+// that saw no divergence only because the lost turn had cut the chain where
+// it matched; the next request then reports it. The dropped messages are
+// counted, not restored: they may include claims that were lost themselves.
 func (c *chains) forgetLocked(writes []chainWrite) {
 	for _, w := range writes {
-		if h := c.bySession[w.session]; w.from == 0 {
+		h := c.bySession[w.session]
+		replaced := len(h) > w.from && len(w.hashes) > 0 && h[w.from] != w.hashes[0] // a later turn diverged, with its own marker
+		if w.dropped > 0 && !replaced {
+			c.unmarked[w.session] = max(c.unmarked[w.session], w.dropped)
+		}
+		if w.from == 0 && c.unmarked[w.session] == 0 {
 			delete(c.bySession, w.session) // nothing left: a session named by the client starts over
 		} else if len(h) > w.from {
 			c.bySession[w.session] = h[:w.from] // the index may still name the session for cut hashes; find checks bySession
 		}
 		for _, sl := range c.pending[w.session] {
-			if sl.matched > w.from {
+			if sl.matched > w.from || (w.dropped > 0 && sl.stored == w.from) {
 				sl.orphaned = true
 			}
 		}

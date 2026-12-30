@@ -318,3 +318,82 @@ func TestDropDuringOverlappingTurn(t *testing.T) {
 		t.Errorf("recorded %q, want the dropped question", evs[5].content)
 	}
 }
+
+// If the lost turn was one where the client had rewritten its history, the
+// request that records it later still writes the compaction marker, with
+// the counts the lost turn would have had, and flags the replayed messages.
+func TestDroppedDivergentTurn(t *testing.T) {
+	const (
+		edited = `{"role":"user","content":"Edited question"}`
+		sys2   = `{"role":"system","content":"You are verbose."}`
+		ansC   = `{"role":"assistant","content":"Other."}`
+		thanks = `{"role":"user","content":"Thanks."}`
+	)
+	for _, tc := range []struct {
+		name    string
+		dropped []string // requests lost in a row
+		next    string
+		marker  string
+		tail    string
+	}{
+		{"edited", []string{req(sys, user1, ansA, edited)}, req(sys, user1, ansA, edited, ansC, user3),
+			`{"dropped_count":2,"kept_prefix_len":3}`, "user/message assistant/message user/message"},
+		{"regenerated", []string{req(sys, user1, ansA, user2)}, req(sys, user1, ansA, user2, ansC, user3),
+			`{"dropped_count":1,"kept_prefix_len":4}`, "assistant/message user/message"},
+		{"two in a row", []string{req(sys, user1, ansA, edited), req(sys, user1, ansA, edited, ansC, user3)},
+			req(sys, user1, ansA, edited, ansC, user3, ansC, thanks),
+			`{"dropped_count":2,"kept_prefix_len":3}`,
+			"user/message assistant/message user/message assistant/message user/message"},
+		{"from the start", []string{req(sys2, user1)}, req(sys2, user1, ansC, user3),
+			`{"dropped_count":5,"kept_prefix_len":0}`, "system/message user/message assistant/message user/message"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, defaultOpts())
+			e.up.push(answer(t, "prc_v2."), answer(t, "prc_usd."))
+			e.chat(req(sys, user1), SessionHeader, "mine")
+			e.chat(req(sys, user1, ansA, user2), SessionHeader, "mine")
+			before := len(e.events())
+
+			drain := fullQueue(t, e)
+			for i, body := range tc.dropped {
+				e.up.push(answer(t, "Other."))
+				send(t, e, body, SessionHeader, "mine")
+				waitDropped(t, e, int64(i+1))
+			}
+			drain()
+			e.up.push(answer(t, "Yes."), answer(t, "Bye."))
+			e.chat(tc.next, SessionHeader, "mine")
+
+			tail := conversation(t, e)[before:]
+			if got, want := kinds(tail), "harness/compaction_marker "+tc.tail+" assistant/message"; got != want {
+				t.Fatalf("events: %s\nwant:   %s", got, want)
+			}
+			for _, r := range tail[1 : len(tail)-1] {
+				if r.attrs["sijill.replayed"] != true {
+					t.Errorf("%q is not flagged as replayed", r.content)
+				}
+			}
+			checkMarker(t, e, tc.marker)
+
+			// The divergence is reported once.
+			yes := `{"role":"assistant","content":"Yes."}`
+			e.chat(strings.TrimSuffix(tc.next, "]}")+","+yes+","+thanks+"]}", SessionHeader, "mine")
+			checkMarker(t, e, tc.marker)
+		})
+	}
+}
+
+// checkMarker fails unless the log holds exactly one compaction marker,
+// with this payload.
+func checkMarker(t *testing.T, e *env, want string) {
+	t.Helper()
+	var n int
+	var payload string
+	if err := openRaw(t, e.path).QueryRow(`SELECT count(*), coalesce(max(payload), '') FROM events
+		WHERE kind = 'compaction_marker'`).Scan(&n, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || payload != want {
+		t.Errorf("%d markers, last %s; want one, %s", n, payload, want)
+	}
+}

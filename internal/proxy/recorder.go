@@ -30,6 +30,10 @@ type chainWrite struct {
 	session string
 	from    int
 	hashes  []string
+	// dropped is the number of chain messages the turn's compaction marker
+	// reports as dropped. If the write is lost, the marker is too, and the
+	// next request has to report them (chains.forgetLocked).
+	dropped int
 }
 
 // recorder writes through a bounded queue on one goroutine, so recording

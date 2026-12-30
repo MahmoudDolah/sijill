@@ -7,6 +7,7 @@ Changes to the `sijill` binary. Changes to the specification are in [`spec/CHANG
 ### Fixed
 
 - A turn dropped because the recording queue was full is recorded with the conversation's next request, as a failed write already was. Before, its messages were never recorded while `serve` kept running. The same holds when another request of the conversation was in flight at the time.
+- If a dropped or failed turn was one where the client had rewritten its history, the next request writes the missing `compaction_marker` and flags the replayed messages.
 
 ## 0.1.0 — 2026-12-12
 

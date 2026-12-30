@@ -98,18 +98,20 @@ func (t *turn) identify() {
 // identify has already claimed them in the in-memory chain.
 func (t *turn) recordRequest() {
 	var evs []pendingEvent
+	dropped := 0
 	if t.isNew {
 		evs = append(evs, sessionStartEvent(t.session, t.received))
 	}
 	o := eventOpts{session: t.session, ts: t.received}
 	if t.diverged {
-		evs = append(evs, compactionEvent(t.session, t.received, t.matched, t.stored-t.matched))
+		dropped = t.stored - t.matched
+		evs = append(evs, compactionEvent(t.session, t.received, t.matched, dropped))
 		o.attrs = map[string]any{"sijill.replayed": true}
 	}
 	for _, m := range t.msgs[t.matched:] {
 		evs = append(evs, messageEvents(m, o)...)
 	}
-	t.hold(job{events: evs, chains: []chainWrite{{session: t.session, from: t.matched, hashes: t.hashes[t.matched:]}}})
+	t.hold(job{events: evs, chains: []chainWrite{{session: t.session, from: t.matched, hashes: t.hashes[t.matched:], dropped: dropped}}})
 }
 
 // prepare decides on tool injection (§8.1.4) and returns the messages to
